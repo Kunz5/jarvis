@@ -72,6 +72,15 @@ class TimeParser:
         "sunset": 18,
     }
 
+    # Anchors longest-first so "midnight" wins over "night" and
+    # "afternoon" wins over "noon". Built once at class definition time.
+    _ANCHORS_BY_LENGTH = None   # populated below the class body
+
+    # A bare day reference ("monday", "next week") carries no time. Calendar
+    # apps default such an entry to the start of the working day rather than
+    # failing, so we do the same.
+    DEFAULT_HOUR = 9
+
     @classmethod
     def parse(cls, text: str, ref: datetime = None) -> Optional[datetime]:
         """
@@ -130,12 +139,31 @@ class TimeParser:
             t,
         )
         if range_pat:
-            start = cls.parse(range_pat.group(1), ref)
-            end_ref = start or ref
-            end = cls.parse(range_pat.group(2), end_ref)
-            # If end < start, push end to next hour cycle
-            if start and end and end <= start:
-                end += timedelta(hours=12)
+            # The range regex captures only the two clock values, so any day
+            # word in the surrounding text ("tomorrow 2 to 4") was being thrown
+            # away and both ends landed on whatever day the bare time implied.
+            # Re-attach it to each end before parsing.
+            day_pat = re.search(
+                r"\b(today|tomorrow|yesterday|next\s+week|"
+                r"mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|"
+                r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b", t)
+            prefix = (day_pat.group(0) + " ") if day_pat else ""
+
+            start = cls.parse(prefix + range_pat.group(1), ref)
+            end = cls.parse(prefix + range_pat.group(2), start or ref)
+
+            if start and end:
+                # Place the end time on the start's date, then walk it forward
+                # in 12-hour steps until it is genuinely after the start.
+                #
+                # Without this, "block 4 to 8" produced 16:00 today -> 08:00
+                # tomorrow: a sixteen-hour study block. The end had no am/pm, so
+                # it resolved to 08:00, which had already passed, so it rolled to
+                # the next day - and the old guard only fired when end <= start.
+                end = start.replace(hour=end.hour, minute=end.minute,
+                                    second=0, microsecond=0)
+                while end <= start:
+                    end += timedelta(hours=12)
             return start, end
 
         return None, None
@@ -218,6 +246,14 @@ class TimeParser:
     def _parse_named_day(cls, t: str, ref: datetime, tz) -> Optional[datetime]:
         hour, minute = cls._extract_time_component(t)
 
+        # A day with no time attached — "monday", "next week", "tomorrow".
+        # _extract_time_component signals "nothing found" with -1, which used to
+        # be passed straight into datetime.replace(hour=-1) and raised
+        # ValueError: hour must be in 0..23. Two of the most ordinary inputs the
+        # parser can receive crashed the caller.
+        if hour == -1:
+            hour, minute = cls.DEFAULT_HOUR, 0
+
         # "today"
         if "today" in t:
             base = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -299,10 +335,15 @@ class TimeParser:
             if 0 <= hour <= 23:
                 return hour, minute
 
-        # Time-of-day anchors
-        for anchor, h in cls.TOD_ANCHORS.items():
-            if anchor in t:
-                return h, 0
+        # Time-of-day anchors.
+        #
+        # Matched longest-first and on word boundaries. Plain substring matching
+        # in dict order silently mis-resolved any anchor that contains another:
+        # "night" is inside "midnight", so midnight resolved to 20:00, and
+        # "noon" is inside "afternoon", so afternoon resolved to 12:00.
+        for anchor in cls._ANCHORS_BY_LENGTH:
+            if re.search(rf"\b{re.escape(anchor)}\b", t):
+                return cls.TOD_ANCHORS[anchor], 0
 
         return -1, 0
 
@@ -338,3 +379,7 @@ class TimeParser:
             return int(m.group(1))
 
         return None
+
+
+# Longest anchors first, so containment collisions resolve to the longer match.
+TimeParser._ANCHORS_BY_LENGTH = sorted(TimeParser.TOD_ANCHORS, key=len, reverse=True)
