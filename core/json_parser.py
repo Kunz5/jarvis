@@ -201,6 +201,41 @@ def _extract_partial_fields(text: str) -> dict | None:
     return result if found_any else None
 
 
+# Models are asked for a number between 0 and 1 and return, in practice: a
+# number, a numeric string, a percentage, or an English word. float() raises on
+# two of those, which would break the one guarantee this module makes — that it
+# never raises. So confidence is coerced defensively and falls back to 0.5,
+# which is the value that causes the autonomy gate to be most cautious.
+_CONFIDENCE_WORDS = {
+    "certain": 1.0, "very high": 0.95, "high": 0.9, "confident": 0.9,
+    "medium": 0.6, "moderate": 0.6, "average": 0.5, "unknown": 0.5,
+    "low": 0.3, "unsure": 0.2, "very low": 0.15, "none": 0.0,
+}
+
+
+def _coerce_confidence(value) -> float:
+    """Return a float in [0.0, 1.0] for any input. Never raises."""
+    if isinstance(value, bool):
+        conf = 1.0 if value else 0.0
+    elif isinstance(value, (int, float)):
+        conf = float(value)
+    else:
+        text = str(value or "").strip().lower()
+        if text in _CONFIDENCE_WORDS:
+            conf = _CONFIDENCE_WORDS[text]
+        else:
+            try:
+                if text.endswith("%"):
+                    conf = float(text[:-1]) / 100.0
+                else:
+                    conf = float(text)
+            except (TypeError, ValueError):
+                conf = 0.5
+    if conf != conf or conf in (float("inf"), float("-inf")):   # NaN / infinity
+        return 0.5
+    return max(0.0, min(1.0, conf))
+
+
 def _normalize(result: dict, raw: str) -> dict:
     """
     Ensure all required fields exist with correct types.
@@ -209,9 +244,7 @@ def _normalize(result: dict, raw: str) -> dict:
     out = FALLBACK_STRUCTURE.copy()
     out.update(result)
 
-    # Type coercions
-    out["confidence"] = float(out.get("confidence") or 0.5)
-    out["confidence"] = max(0.0, min(1.0, out["confidence"]))
+    out["confidence"] = _coerce_confidence(out.get("confidence"))
 
     if not isinstance(out.get("tool_calls"), list):
         out["tool_calls"] = []
@@ -222,9 +255,13 @@ def _normalize(result: dict, raw: str) -> dict:
     valid_tool_calls = []
     for tc in out["tool_calls"]:
         if isinstance(tc, dict) and "tool" in tc:
-            if "params" not in tc or not isinstance(tc["params"], dict):
-                tc["params"] = {}
-            valid_tool_calls.append(tc)
+            # Copy before filling defaults. The docstring promises not to mutate
+            # the caller's data, and the previous version wrote params back into
+            # the dict it was handed.
+            call = dict(tc)
+            if not isinstance(call.get("params"), dict):
+                call["params"] = {}
+            valid_tool_calls.append(call)
     out["tool_calls"] = valid_tool_calls
 
     # Ensure response is a string
