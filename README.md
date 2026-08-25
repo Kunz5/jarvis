@@ -218,7 +218,9 @@ run any calendar command — the consent flow runs once and caches a token.
   tool wrappers have no coverage yet — they need mocking or a live account.
 - **Memory retrieval is naive**: nearest-neighbour over embeddings with no
   reranking or recency weighting, so it occasionally surfaces stale context.
-- **Google Tasks is not integrated** — Calendar, Gmail and Drive only.
+- **Google Tasks is not integrated** — Calendar, Gmail and Drive only. Its
+  [predecessor](https://github.com/Kunz5/calendar-assistant) *did* write to the
+  Tasks API; that capability was lost in the rewrite and has not been rebuilt.
 - Tool errors surface as messages rather than being retried or repaired.
 
 ## Roadmap
