@@ -1,6 +1,6 @@
 """
-JARVIS CLI Interface — Phase 1
-Rich terminal UI with status indicators, streaming output, and approval flows.
+JARVIS CLI Interface — v3.1
+Clean terminal UI. No debug spam. Human-quality output.
 """
 
 import asyncio
@@ -10,12 +10,8 @@ from datetime import datetime
 
 from rich.console import Console
 from rich.panel import Panel
-from rich.text import Text
 from rich.table import Table
-from rich.live import Live
-from rich.spinner import Spinner
 from rich.prompt import Prompt, Confirm
-from rich import print as rprint
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -34,14 +30,12 @@ JARVIS_BANNER = """
  ╚════╝ ╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝╚══════╝
 """
 
-PROMPT_STYLE = Style.from_dict({
-    "prompt": "bold #5DCAA5",
-})
+PROMPT_STYLE = Style.from_dict({"prompt": "bold #5DCAA5"})
 
 
 class CLI:
     def __init__(self):
-        self.console = Console()
+        self.console = Console(stderr=False)
         self.brain = Brain()
         self._history_path = os.path.expanduser("~/.jarvis_history")
         self._session = PromptSession(
@@ -50,45 +44,36 @@ class CLI:
             style=PROMPT_STYLE,
         )
         self._commands = {
-            "/help": self._cmd_help,
+            "/help":   self._cmd_help,
             "/memory": self._cmd_memory,
-            "/clear": self._cmd_clear,
+            "/clear":  self._cmd_clear,
             "/health": self._cmd_health,
-            "/reset": self._cmd_reset,
+            "/reset":  self._cmd_reset,
             "/google": self._cmd_google,
-            "/exit": self._cmd_exit,
-            "/quit": self._cmd_exit,
+            "/exit":   self._cmd_exit,
+            "/quit":   self._cmd_exit,
         }
 
     async def run(self):
-        """Main CLI loop."""
         await self._boot()
-
         while True:
             try:
                 user_input = await asyncio.get_event_loop().run_in_executor(
                     None,
-                    lambda: self._session.prompt(
-                        "\n[JARVIS] → ",
-                        style=PROMPT_STYLE,
-                    ),
+                    lambda: self._session.prompt("\n[JARVIS] → ", style=PROMPT_STYLE),
                 )
-
                 user_input = user_input.strip()
                 if not user_input:
                     continue
 
-                # Handle slash commands
                 if user_input.startswith("/"):
                     cmd = user_input.split()[0].lower()
                     if cmd in self._commands:
                         await self._commands[cmd](user_input)
-                        continue
                     else:
                         self.console.print(f"[dim]Unknown command: {cmd}. Type /help[/dim]")
-                        continue
+                    continue
 
-                # Process with brain
                 await self._process_input(user_input)
 
             except EOFError:
@@ -98,12 +83,8 @@ class CLI:
                 continue
 
     async def _boot(self):
-        """Boot sequence with status display."""
         self.console.print(f"[bold #1D9E75]{JARVIS_BANNER}[/bold #1D9E75]")
-        self.console.print(
-            "[bold]Personal AI Operating System[/bold] — Phase 1\n",
-            justify="center",
-        )
+        self.console.print("[bold]Personal AI Operating System[/bold] — Phase 2\n", justify="center")
 
         with self.console.status("[bold green]Initializing systems...", spinner="dots"):
             await self.brain.initialize()
@@ -116,52 +97,39 @@ class CLI:
         table.add_column("System", style="dim")
         table.add_column("Status")
 
-        # LLM status
         llm = health.get("llm", {})
-        if llm.get("ollama_primary"):
-            table.add_row("Brain (primary)", "[green]● Online[/green]")
+        if llm.get("groq_primary") or llm.get("groq_fast"):
+            table.add_row("Brain (Groq 70B)", "[green]● Online — fast mode active[/green]")
+        elif llm.get("groq_key_set"):
+            table.add_row("Brain (Groq)", "[yellow]● Key set but model unreachable — check internet[/yellow]")
         else:
-            table.add_row(
-                "Brain (primary)",
-                "[yellow]● Ollama not detected — run: ollama serve[/yellow]",
-            )
+            table.add_row("Brain (Groq)", "[red]● GROQ_API_KEY not set — see setup guide[/red]")
 
-        if llm.get("groq"):
-            table.add_row("Brain (cloud fallback)", "[green]● Groq ready[/green]")
+        if llm.get("ollama_fallback"):
+            table.add_row("Brain (Ollama fallback)", "[green]● Online[/green]")
         else:
-            table.add_row("Brain (cloud fallback)", "[dim]○ Groq not configured (optional)[/dim]")
+            table.add_row("Brain (Ollama fallback)", "[dim]○ Not running (optional — for offline use)[/dim]")
 
-        # Memory
         mem = health.get("memory", {})
         total_memories = sum(mem.get("collections", {}).values())
         table.add_row("Memory", f"[green]● {total_memories} memories loaded[/green]")
-
-        # Tools
-        tools_count = health.get("tools_registered", 0)
-        table.add_row("Tools", f"[green]● {tools_count} tools ready[/green]")
+        table.add_row("Tools", f"[green]● {health.get('tools_registered', 0)} tools ready[/green]")
 
         self.console.print(Panel(table, title="[bold]System Status[/bold]", border_style="dim"))
-        self.console.print(
-            "[dim]Type your request or /help for commands[/dim]\n"
-        )
+        self.console.print("[dim]Type your request or /help for commands[/dim]\n")
 
     async def _process_input(self, user_input: str):
-        """Full request → response cycle with UI."""
         start_time = datetime.now()
 
-        # Show thinking indicator
-        with self.console.status(
-            "[dim]Thinking...[/dim]", spinner="dots", spinner_style="dim"
-        ):
+        with self.console.status("[dim]Thinking...[/dim]", spinner="dots", spinner_style="dim"):
             try:
                 result = await self.brain.think(user_input)
             except Exception as e:
-                self.console.print(f"[red]Brain error: {e}[/red]")
+                self.console.print(f"[red]Error: {e}[/red]")
                 return
 
         elapsed = (datetime.now() - start_time).total_seconds()
 
-        # Handle autonomy gate
         if result.autonomy_level == AutonomyLevel.APPROVE:
             await self._handle_approval(result)
             return
@@ -170,71 +138,115 @@ class CLI:
             await self._handle_advise(result)
             return
 
-        # Execute path — print response
         self._print_response(result, elapsed)
 
+    # ── Approval flow — clean email preview ──────────────────────────────
+
     async def _handle_approval(self, result: BrainResponse):
-        """Hard-stop approval flow."""
         self.console.print()
+
+        preview = self._build_approval_preview(result)
         self.console.print(
             Panel(
-                result.response,
-                title="[bold yellow]⚠ Approval Required[/bold yellow]",
+                preview,
+                title="[bold yellow]⚠  Ready to Send — Confirm[/bold yellow]",
                 border_style="yellow",
+                padding=(1, 2),
             )
         )
 
-        if result.tool_calls:
-            self.console.print("[dim]Actions to execute:[/dim]")
-            for tc in result.tool_calls:
-                self.console.print(f"  [yellow]•[/yellow] {tc['tool']}({tc.get('params', {})})")
-
-        approved = Confirm.ask("\n[bold]Proceed?[/bold]", default=False)
+        approved = Confirm.ask("[bold]Send?[/bold]", default=False)
         if approved:
-            with self.console.status("[dim]Executing...[/dim]", spinner="dots"):
+            with self.console.status("[dim]Sending...[/dim]", spinner="dots"):
                 result = await self.brain.think_approved(result)
             self._print_response(result, 0)
         else:
             self.console.print("[dim]Cancelled.[/dim]")
 
+    def _build_approval_preview(self, result: BrainResponse) -> str:
+        """Build a clean, readable preview — no raw dicts, no JSON."""
+        lines = []
+        for tc in result.tool_calls:
+            tool = tc.get("tool", "")
+            params = tc.get("params", {})
+
+            if tool in ("gmail_send", "gmail_draft"):
+                to = params.get("to", "—")
+                subject = params.get("subject", "—")
+                body = params.get("body", "")
+
+                lines.append(f"[bold]To:[/bold]       {to}")
+                lines.append(f"[bold]Subject:[/bold]  {subject}")
+                lines.append("")
+                if body:
+                    lines.append("[bold]Body:[/bold]")
+                    for line in body.split("\n"):
+                        lines.append(f"  {line}")
+
+            elif tool == "gmail_reply":
+                lines.append(f"[bold]Replying to:[/bold] message {params.get('message_id', '—')[:16]}...")
+                body = params.get("body", "")
+                if body:
+                    lines.append("")
+                    lines.append("[bold]Body:[/bold]")
+                    for line in body.split("\n"):
+                        lines.append(f"  {line}")
+
+            elif tool == "calendar_delete":
+                lines.append(f"[bold red]Delete event:[/bold red]  {params.get('event_id', '—')}")
+
+            elif tool == "drive_download":
+                lines.append(f"[bold]Download:[/bold]  {params.get('file_id', '—')}")
+                lines.append(f"[bold]Save to:[/bold]   {params.get('local_path', '—')}")
+
+            else:
+                lines.append(f"[bold]{tool}[/bold]")
+                for k, v in params.items():
+                    if v:
+                        lines.append(f"  [dim]{k}:[/dim] {v}")
+
+        return "\n".join(lines) if lines else result.final_response
+
     async def _handle_advise(self, result: BrainResponse):
-        """Advise flow — show draft, wait for go-ahead."""
         self.console.print()
-        self.console.print(
-            Panel(
-                result.response,
-                title=f"[bold blue]Draft[/bold blue] [dim]({result.gate_decision.reason})[/dim]",
-                border_style="blue",
+
+        # For emails in advise mode, show the same clean preview
+        has_email = any(tc.get("tool") in ("gmail_send", "gmail_draft", "gmail_reply") for tc in result.tool_calls)
+
+        if has_email:
+            preview = self._build_approval_preview(result)
+            title = "[bold blue]Draft — Review Before Sending[/bold blue]"
+            self.console.print(Panel(preview, title=title, border_style="blue", padding=(1, 2)))
+        else:
+            self.console.print(
+                Panel(
+                    result.final_response,
+                    title=f"[bold blue]Review[/bold blue] [dim]({result.gate_decision.reason})[/dim]",
+                    border_style="blue",
+                )
             )
-        )
+            if result.tool_calls:
+                self.console.print("[dim]Would execute:[/dim]")
+                for tc in result.tool_calls:
+                    p = tc.get("params", {})
+                    safe_params = {k: v for k, v in p.items() if k != "body"}
+                    self.console.print(f"  [blue]•[/blue] {tc['tool']}({safe_params})")
 
-        if result.tool_calls:
-            self.console.print("[dim]Would execute:[/dim]")
-            for tc in result.tool_calls:
-                self.console.print(f"  [blue]•[/blue] {tc['tool']}({tc.get('params', {})})")
-
-        action = Prompt.ask(
-            "\n[bold]Proceed?[/bold]",
-            choices=["y", "n", "edit"],
-            default="y",
-        )
+        action = Prompt.ask("\n[bold]Proceed?[/bold]", choices=["y", "n", "edit"], default="y")
 
         if action == "y":
             with self.console.status("[dim]Executing...[/dim]", spinner="dots"):
                 result = await self.brain.think_approved(result)
             self._print_response(result, 0)
         elif action == "edit":
-            edited = Prompt.ask("[bold]Edit response[/bold]", default=result.response)
+            edited = Prompt.ask("[bold]Edit body[/bold]", default=result.final_response)
             result.final_response = edited
             self._print_response(result, 0)
         else:
             self.console.print("[dim]Cancelled.[/dim]")
 
     def _print_response(self, result: BrainResponse, elapsed: float):
-        """Render the final JARVIS response."""
         self.console.print()
-
-        # Main response
         self.console.print(
             Panel(
                 result.final_response,
@@ -244,57 +256,50 @@ class CLI:
             )
         )
 
-        # Metadata row
-        meta_parts = []
-
+        meta = []
         if elapsed > 0:
-            meta_parts.append(f"[dim]{elapsed:.1f}s[/dim]")
-
-        meta_parts.append(f"[dim]{result.intent_type}[/dim]")
-        meta_parts.append(f"[dim]{result.confidence:.0%} confidence[/dim]")
+            meta.append(f"[dim]{elapsed:.1f}s[/dim]")
+        meta.append(f"[dim]{result.intent_type}[/dim]")
+        meta.append(f"[dim]{result.confidence:.0%} confidence[/dim]")
 
         if result.tool_results:
-            tools_used = [tr["tool"] for tr in result.tool_results if tr["result"]["success"]]
+            tools_used = []
+            for tr in result.tool_results:
+                r = tr.get("result", {})
+                # Handle both {status:} and legacy {success:} formats
+                ok = r.get("status") == "success" or r.get("success") is True
+                if ok:
+                    tools_used.append(tr["tool"])
             if tools_used:
-                meta_parts.append(f"[dim]tools: {', '.join(tools_used)}[/dim]")
+                meta.append(f"[dim]tools: {', '.join(tools_used)}[/dim]")
 
-        self.console.print("  " + " · ".join(meta_parts))
+        self.console.print("  " + " · ".join(meta))
 
-        # Proactive insight
         if result.proactive_insight:
-            self.console.print(
-                f"\n  [dim yellow]→ {result.proactive_insight}[/dim yellow]"
-            )
-
-        # Follow-up suggestion
+            self.console.print(f"\n  [dim yellow]→ {result.proactive_insight}[/dim yellow]")
         if result.follow_up:
-            self.console.print(
-                f"  [dim]Next: {result.follow_up}[/dim]"
-            )
+            self.console.print(f"  [dim]Next: {result.follow_up}[/dim]")
 
-    # ─────────────────────────────────────────────
-    # SLASH COMMANDS
-    # ─────────────────────────────────────────────
+    # ── Slash commands ────────────────────────────────────────────────────
 
     async def _cmd_help(self, _):
         table = Table(title="Commands", show_header=True, header_style="bold")
         table.add_column("Command", style="bold #5DCAA5")
         table.add_column("Description")
-        table.add_row("/help", "Show this help")
-        table.add_row("/memory", "Show memory stats and search memories")
-        table.add_row("/clear", "Clear conversation context")
-        table.add_row("/health", "Full system health check")
-        table.add_row("/reset", "Reset conversation (keep long-term memory)")
-        table.add_row("/google auth", "Connect Google account (Calendar, Gmail, Drive)")
-        table.add_row("/google status", "Check Google connection status")
+        table.add_row("/help",          "Show this help")
+        table.add_row("/memory",        "Show memory stats")
+        table.add_row("/memory <query>","Search your memories")
+        table.add_row("/clear",         "Clear conversation context")
+        table.add_row("/health",        "Full system health check")
+        table.add_row("/reset",         "Reset session (keep long-term memory)")
+        table.add_row("/google auth",   "Connect Google account")
+        table.add_row("/google status", "Check Google connection")
         table.add_row("/google revoke", "Disconnect Google account")
-        table.add_row("/exit", "Exit JARVIS")
+        table.add_row("/exit",          "Exit JARVIS")
         self.console.print(table)
 
     async def _cmd_memory(self, user_input: str):
         parts = user_input.split(maxsplit=1)
-        stats = self.brain.memory.get_stats()
-
         if len(parts) > 1:
             query = parts[1]
             results = await self.brain.memory.search(query)
@@ -309,15 +314,13 @@ class CLI:
             else:
                 self.console.print("[dim]No memories found.[/dim]")
         else:
+            stats = self.brain.memory.get_stats()
             table = Table(title="Memory Stats", show_header=True)
             table.add_column("Collection")
             table.add_column("Count", justify="right")
             for col, count in stats.get("collections", {}).items():
                 table.add_row(col, str(count))
-            table.add_row(
-                "Short-term context",
-                str(stats.get("short_term_messages", 0)),
-            )
+            table.add_row("Short-term context", str(stats.get("short_term_messages", 0)))
             self.console.print(table)
             self.console.print("[dim]Usage: /memory <query> to search[/dim]")
 
@@ -332,6 +335,7 @@ class CLI:
 
     async def _cmd_reset(self, _):
         self.brain.memory.clear_short_term()
+        self.brain.state.reset_session()
         self.console.print("[dim]Session reset. Long-term memory preserved.[/dim]")
 
     async def _cmd_google(self, user_input: str):
@@ -343,7 +347,6 @@ class CLI:
         if subcommand == "auth":
             self.console.print("\n[bold]Connecting Google account...[/bold]")
             self.console.print("[dim]This will open your browser for OAuth consent.[/dim]")
-            self.console.print("[dim]Make sure data/google_credentials.json exists first.[/dim]\n")
 
             creds_path = "data/google_credentials.json"
             if not os.path.exists(creds_path):
@@ -373,22 +376,21 @@ class CLI:
                 self.console.print("[red]✗ Authentication failed.[/red]")
 
         elif subcommand == "status":
-            if auth.is_authenticated():
-                self.console.print("[green]● Google: Connected[/green]")
-                self.console.print("[dim]  Calendar · Gmail · Drive — all available[/dim]")
-            else:
-                # Try to load stored token silently
+            try:
                 success = auth.authenticate()
                 if success:
-                    self.console.print("[green]● Google: Connected (token restored)[/green]")
+                    self.console.print("[green]● Google: Connected[/green]")
+                    self.console.print("[dim]  Calendar · Gmail · Drive — all available[/dim]")
                 else:
                     self.console.print("[yellow]○ Google: Not connected[/yellow]")
                     self.console.print("[dim]  Run /google auth to connect[/dim]")
+            except Exception:
+                self.console.print("[yellow]○ Google: Not connected[/yellow]")
+                self.console.print("[dim]  Run /google auth to connect[/dim]")
 
         elif subcommand == "revoke":
             auth.revoke()
             self.console.print("[dim]Google account disconnected. Token deleted.[/dim]")
-
         else:
             self.console.print("[dim]Usage: /google auth | /google status | /google revoke[/dim]")
 

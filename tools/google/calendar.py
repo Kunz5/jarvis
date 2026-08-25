@@ -177,47 +177,21 @@ class CalendarTool:
             if location:
                 event_body["location"] = location
 
-            # ✅ CREATE EVENT (ALWAYS RUNS)
-                created = service.events().insert(
-                    calendarId=calendar_id, body=event_body
-                ).execute()
+            created = service.events().insert(
+                calendarId=calendar_id, body=event_body
+            ).execute()
 
-                # 🔥 STORE EVENT ID LOCALLY
-                try:
-                    import os
-                    memory_path = "data/event_memory.json"
-
-                    if os.path.exists(memory_path):
-                        with open(memory_path, "r") as f:
-                            memory = json.load(f)
-                    else:
-                        memory = []
-
-                    memory.append({
-                        "summary": title,
-                        "event_id": created.get("id")
-                    })
-
-                    with open(memory_path, "w") as f:
-                        json.dump(memory, f, indent=2)
-
-                except Exception as e:
-                    print(f"[Event memory error] {e}")
-
-                # ✅ RETURN RESPONSE
-                link = created.get("htmlLink", "")
-                start_fmt = start_dt.astimezone(tz).strftime("%a %d %b at %H:%M")
-
-                return ToolResult.ok(
-                    f"Event created: '{title}'\n"
-                    f"  When: {start_fmt} ({duration_minutes} min)\n"
-                    f"  Link: {link}"
-)
-
+            link = created.get("htmlLink", "")
+            start_fmt = start_dt.astimezone(tz).strftime("%a %d %b at %H:%M")
+            return ToolResult.ok(
+                f"Event created: '{title}'\n"
+                f"  When: {start_fmt} ({duration_minutes} min)\n"
+                f"  Link: {link}"
+            )
 
         except Exception as e:
             return ToolResult.err(f"Create event failed: {e}")
-   
+
     @staticmethod
     def update_event(
         event_id: str,
