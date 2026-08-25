@@ -243,3 +243,15 @@ was reconstructed from four real development snapshots (`phase 1` → `phase 2
 v3.1`) so the evolution of the architecture is visible rather than collapsed
 into a single commit. The commits are genuine versions; their dates are the date
 of publication, not of original authorship.
+
+---
+
+## Timeline
+
+Developed in **April 2026**, across four phases, from a
+[296-line calendar CLI](https://github.com/Kunz5/calendar-assistant) written the
+previous October.
+
+Published **August 2026**. The lazy package exports, the test suite, and the
+seven bug fixes described above were done at publication; the four phase commits
+are the original development snapshots.
