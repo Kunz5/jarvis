@@ -1,30 +1,51 @@
 # JARVIS
 
-**A local-first AI agent that runs on my own GPU and is allowed to touch my real Google account — carefully.**
+**A free AI agent that runs entirely on my own machine — and is trusted with
+write access to my real Google account.**
 
-JARVIS is a personal assistant built around a local large language model. It remembers
-across sessions, parses natural language into concrete calendar and email actions, and
-executes them against live Google Workspace APIs. The interesting part is not that it
-calls an LLM — it is everything built *around* the LLM to make that safe and reliable.
+[![tests](https://github.com/Kunz5/jarvis/actions/workflows/tests.yml/badge.svg)](https://github.com/Kunz5/jarvis/actions/workflows/tests.yml)
 
 ```
-> block 4 to 6 tomorrow for physics
-  → calendar_create   {start: 2026-08-26T16:00+05:30, end: 18:00, title: "Physics"}
+> block 4 to 8 tomorrow for physics
+  → calendar_create   26 Aug 16:00 – 20:00 · "Physics"
   ⚠ ADVISE — draft shown, awaiting confirmation
 
 > what's on my plate today
   → calendar_today    ✓ executed
+
+> email sir saying i won't make it to practice
+  → gmail_draft       ⚠ APPROVE — nothing sends without an explicit yes
 ```
+
+No API bill. No subscription. Nothing leaves the machine unless I ask it to.
 
 ---
 
-## Why I built it
+## The problem
 
-I wanted an assistant that worked without sending my email, calendar and notes to a
-third-party API, and that I could actually trust with write access to my own accounts.
-Cloud assistants fail the first requirement. Most local LLM wrappers fail the second —
-they let the model decide what is safe to do, which is exactly the wrong place to put
-that decision.
+I was losing a genuinely stupid amount of time to Google Calendar. Not to
+planning — to *data entry*. Open the tab, find the day, drag out a block, click
+into the title, set the times, save, repeat. Ten seconds of thinking wrapped in
+two minutes of clicking, several times a day.
+
+The thinking part is not automatable. The clicking part obviously is. I wanted
+to type the thing I already knew I wanted — *"block 4 to 8 tomorrow for
+physics"* — and have it exist.
+
+Every product that does this well is a paid cloud service that wants my calendar
+and my inbox on its servers. That is a poor trade for a convenience feature, so
+I built the local version instead.
+
+## What it is
+
+A command-line agent driven by a local LLM running on my own GPU through Ollama.
+It holds persistent memory in a vector store, resolves natural language into
+concrete tool calls, and executes them against live Google Calendar, Gmail and
+Drive APIs.
+
+**5,400 lines of Python across four development phases.** The interesting part
+is not that it calls a language model. It is everything built *around* the model
+to make that fast, repeatable, and safe enough to hand real credentials to.
 
 ---
 
@@ -32,26 +53,26 @@ that decision.
 
 ```mermaid
 flowchart TD
-    A[User input] --> B[Input Polisher]
-    B --> C{Intent Router<br/>deterministic, no LLM}
-    C -->|confidence >= 0.80| D[Params extracted directly]
-    C -->|ambiguous| E[LLM Structuring Layer]
-    E --> F[Robust JSON Parser]
+    A[User input] --> B[Input polisher]
+    B --> C{Intent router<br/>deterministic · no model call}
+    C -->|confidence >= 0.80| D[Tool call built directly]
+    C -->|ambiguous| E[LLM structuring layer]
+    E --> F[Robust JSON parser]
     D --> G
-    F --> G{Autonomy Gate<br/>classifies by TOOL NAME}
+    F --> G{Autonomy gate<br/>classifies by TOOL NAME}
     G -->|read-only| H[EXECUTE immediately]
-    G -->|creates/edits| I[ADVISE - show draft first]
-    G -->|send/delete/shell| J[APPROVE - hard stop]
-    H --> K[Tool Registry ~40 tools]
+    G -->|creates or edits| I[ADVISE · show draft first]
+    G -->|send · delete · shell| J[APPROVE · hard stop]
+    H --> K[Tool registry · ~40 tools]
     I --> K
     J --> K
-    K --> L[Google Calendar / Gmail / Drive]
-    K --> M[Filesystem / notes / web search]
+    K --> L[Google Calendar · Gmail · Drive]
+    K --> M[Filesystem · notes · web search]
     L --> N[ChromaDB memory write-back]
     M --> N
     N --> O[Response]
 
-    P[(Ollama<br/>Qwen2.5 local)] -.-> E
+    P[(Ollama · Qwen2.5<br/>local GPU)] -.-> E
 ```
 
 ---
@@ -60,12 +81,12 @@ flowchart TD
 
 ### 1. The autonomy gate classifies by tool, not by intent
 
-The obvious way to decide whether an action needs confirmation is to ask the LLM how
-risky it thinks the request is. That is unreliable — the model mislabels intent, and a
-mislabel means an email gets sent that shouldn't have been.
+The obvious way to decide whether an action needs confirmation is to ask the
+model how risky it thinks the request is. That is unreliable — models mislabel
+intent, and a mislabel here means an email gets sent that shouldn't have been.
 
-Instead, the gate ignores the model's opinion entirely and switches on the **name of the
-tool about to be called**. That mapping is a hard-coded set, not config:
+So the gate ignores the model's opinion entirely and switches on the **name of
+the tool about to be called**:
 
 | Level | Behaviour | Tools |
 |---|---|---|
@@ -74,30 +95,80 @@ tool about to be called**. That mapping is a hard-coded set, not config:
 | `APPROVE` | Hard stop, explicit confirm | `gmail_send`, `calendar_delete`, `run_command`, `delete_file` |
 | `BACKGROUND` | Silent, notifies on completion | long-running jobs |
 
-The decision is deterministic and auditable. A prompt-injection attack that convinces
-the model it is in "trusted mode" still cannot get `gmail_send` past the gate, because
-the gate never reads the model's reasoning.
+The decision is deterministic and auditable. A prompt injection that convinces
+the model it is in "trusted mode" still cannot get `gmail_send` past the gate,
+because the gate never reads the model's reasoning. There is a test asserting
+exactly that: a payload claiming `"autonomy_level": "execute"` and
+`"confidence": 0.99` on `gmail_send` is still stopped.
 
-### 2. LLM JSON output is treated as hostile
+### 2. Deterministic routing happens *before* the model, not after
 
-`core/json_parser.py` assumes the model will return malformed output, because it does.
-It handles plain prose where JSON was requested, truncated objects, markdown code
-fences, double-encoded JSON, and JSON embedded in surrounding chatter — trying each
-strategy in turn and falling back to a guaranteed-valid structure. It never raises and
-never silently drops fields. In practice this is the difference between an agent that
-works and one that crashes every twentieth turn.
+`core/intent_router.py` classifies domain and action by pattern first. If it
+clears a 0.80 confidence threshold, the request never reaches the model at all —
+the tool call is constructed directly. The model is only invoked to fill in
+parameters that couldn't be extracted.
 
-### 3. Deterministic routing before the LLM, not after
+Time resolution works the same way: `core/time_parser.py` turns *"next Monday
+10am"*, *"in 2 hours"*, *"1 hour earlier"* and *"block 4 to 8"* into
+timezone-aware ISO 8601 timestamps with no model call at all.
 
-`core/intent_router.py` classifies domain and action with pattern matching first. If it
-clears a 0.80 confidence threshold, the request never reaches the model at all — the
-tool call is constructed directly. The LLM is only invoked to fill in parameters it
-cannot extract. Same for time: `core/time_parser.py` resolves *"next Monday 10am"*,
-*"in 2 hours"*, *"shift by 30 mins"* and *"block 4 to 8"* to timezone-aware ISO 8601
-timestamps with no model call.
+This is why it feels fast on consumer hardware. The common path costs zero
+inference. It also means a wrong answer is a **bug I can find and fix**, rather
+than a sampling artefact I can only hope goes away.
 
-This makes the common path fast and repeatable, and it means a wrong answer is a bug I
-can find rather than a sampling artefact I can only hope goes away.
+### 3. Model output is treated as hostile
+
+`core/json_parser.py` assumes the model will return malformed output, because it
+does. It handles prose where JSON was requested, truncated objects, markdown
+fences, double-encoded JSON, and JSON buried in surrounding chatter — trying
+each strategy in turn and falling back to a guaranteed-valid structure. It never
+raises and never silently drops fields.
+
+In practice this is the difference between an agent that works and one that
+dies every twentieth turn.
+
+---
+
+## Testing — and the seven bugs it found
+
+The deterministic core is pure logic, so it is fully testable with no model, no
+credentials and no network:
+
+```bash
+pip install pytest pytz
+python -m pytest tests/ -q
+```
+
+```
+69 passed
+```
+
+Writing that suite found **seven real bugs**, all of which are now regression
+tests:
+
+| | Bug | Effect |
+|---|---|---|
+| 1 | `float(confidence)` on a non-numeric value | The one function documented as *never raising* raised `ValueError` whenever the model returned `"confidence": "high"` — which local models do constantly |
+| 2 | `_normalize` wrote `params` back into the caller's dict | Mutated its input while its docstring promised not to |
+| 3 | `parse("monday")` | `ValueError: hour must be in 0..23` — a bare day reference crashed the parser |
+| 4 | `parse("next week")` | Same crash |
+| 5 | `parse("midnight")` → `20:00` | `"night"` is a substring of `"midnight"` and was matched first |
+| 6 | `parse("friday afternoon")` → `12:00` | `"noon"` is a substring of `"afternoon"` |
+| 7 | `parse_range("block 4 to 8")` → 16:00 → 08:00 **next day** | A sixteen-hour study block. The end time had no am/pm, resolved to 08:00, had already passed, and rolled to tomorrow |
+
+Bug 7 is in the exact feature the project exists for. It had been sitting there
+since v2 v2 and I had never noticed, because I had never typed a range whose end
+hour was greater than six.
+
+Two structural fixes came out of the same pass:
+
+- **`core/__init__.py` now resolves exports lazily (PEP 562).** It previously
+  imported every submodule eagerly, so importing `core.json_parser` — a
+  stdlib-only module — pulled in `core.llm` and therefore `httpx`. That made the
+  pure parts of the system impossible to test without the full dependency set
+  installed, and made CLI start-up pay for modules a session might never touch.
+- **Time-of-day anchors are matched longest-first on word boundaries**, which is
+  the class fix for bugs 5 and 6 rather than a patch for two symptoms.
 
 ---
 
@@ -106,12 +177,10 @@ can find rather than a sampling artefact I can only hope goes away.
 **Calendar** — list, today's agenda, create, update, delete, find free slots, create study blocks
 **Gmail** — inbox, search, read, draft, send, reply, archive, mark read, unread count
 **Drive** — list, search, read, create folder, create doc, upload
-**Local** — read/write files, search filesystem, notes, reminders, system info, run commands
+**Local** — read/write files, search filesystem, notes, reminders, system info, shell
 **Web** — DuckDuckGo search
 
-Memory is a ChromaDB vector store, so context persists across sessions and restarts.
-
----
+Memory is a ChromaDB vector store, so context survives restarts.
 
 ## Stack
 
@@ -119,39 +188,38 @@ Memory is a ChromaDB vector store, so context persists across sessions and resta
 `google-api-python-client` + OAuth 2.0 · `rich` / `prompt_toolkit` · `pydantic` · `pytz`
 Optional Groq fallback when local inference is unavailable.
 
----
-
 ## Running it
 
 ```bash
 pip install -r requirements.txt
-python setup.py                 # creates directories, checks Ollama, pulls model
+python setup.py            # creates directories, checks Ollama, pulls the model
 
-ollama serve                    # terminal 1
-python main.py                  # terminal 2
+ollama serve               # terminal 1
+python main.py             # terminal 2
 ```
 
-Google integration is optional. To enable it, create OAuth credentials in Google Cloud
-Console (Desktop app), download the client secret to `data/google_credentials.json`, and
-run any calendar command — the browser consent flow runs once and caches a token.
+Google integration is optional. Create OAuth credentials in Google Cloud Console
+(Desktop app type), save the client secret to `data/google_credentials.json`, and
+run any calendar command — the consent flow runs once and caches a token.
 
-**`data/` is gitignored in full.** Credentials and tokens never enter version control.
+> **`data/` is gitignored in full.** Credentials and tokens never enter version
+> control. This was checked against the published tree, not just locally.
 
 ---
 
 ## Limitations — read this before being impressed
 
 - **Single user, single machine.** No multi-user support, no auth beyond the OS.
-- **Requires a decent GPU.** On CPU-only inference the latency makes it unpleasant.
-- **The router is pattern-based**, so phrasings outside its signal tables fall through
-  to the LLM path and are slower and less predictable.
-- **No test suite.** This is the largest gap and the next thing I would fix.
-- **Memory retrieval is naive** — nearest-neighbour over embeddings with no reranking or
-  recency weighting, so it occasionally surfaces stale context.
-- **Google Tasks is not integrated** — only Calendar, Gmail and Drive.
+- **Wants a real GPU.** CPU-only inference works but the latency makes it
+  unpleasant to use.
+- **The router is pattern-based**, so phrasings outside its signal tables fall
+  through to the model path and are slower and less predictable.
+- **Only the deterministic core is tested.** The brain, memory store and Google
+  tool wrappers have no coverage yet — they need mocking or a live account.
+- **Memory retrieval is naive**: nearest-neighbour over embeddings with no
+  reranking or recency weighting, so it occasionally surfaces stale context.
+- **Google Tasks is not integrated** — Calendar, Gmail and Drive only.
 - Tool errors surface as messages rather than being retried or repaired.
-
----
 
 ## Roadmap
 
@@ -168,8 +236,8 @@ run any calendar command — the browser consent flow runs once and caches a tok
 
 ## A note on this repository's history
 
-JARVIS was developed locally before it was published here. The commit history was
-reconstructed from four real development snapshots (`phase1` → `phase2 v3.1`) so the
-evolution of the architecture is visible rather than collapsed into a single commit.
-The commits are genuine versions; their dates are the date of publication, not of
-original authorship.
+JARVIS was developed locally before it was published here. The commit history
+was reconstructed from four real development snapshots (`phase 1` → `phase 2
+v3.1`) so the evolution of the architecture is visible rather than collapsed
+into a single commit. The commits are genuine versions; their dates are the date
+of publication, not of original authorship.
