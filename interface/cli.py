@@ -98,17 +98,15 @@ class CLI:
         table.add_column("Status")
 
         llm = health.get("llm", {})
-        if llm.get("groq_primary") or llm.get("groq_fast"):
-            table.add_row("Brain (Groq 70B)", "[green]● Online — fast mode active[/green]")
-        elif llm.get("groq_key_set"):
-            table.add_row("Brain (Groq)", "[yellow]● Key set but model unreachable — check internet[/yellow]")
+        if llm.get("ollama_primary"):
+            table.add_row("Brain (primary)", "[green]● Online[/green]")
         else:
-            table.add_row("Brain (Groq)", "[red]● GROQ_API_KEY not set — see setup guide[/red]")
+            table.add_row("Brain (primary)", "[yellow]● Ollama not detected — run: ollama serve[/yellow]")
 
-        if llm.get("ollama_fallback"):
-            table.add_row("Brain (Ollama fallback)", "[green]● Online[/green]")
+        if llm.get("groq"):
+            table.add_row("Brain (cloud fallback)", "[green]● Groq ready[/green]")
         else:
-            table.add_row("Brain (Ollama fallback)", "[dim]○ Not running (optional — for offline use)[/dim]")
+            table.add_row("Brain (cloud fallback)", "[dim]○ Groq not configured (optional)[/dim]")
 
         mem = health.get("memory", {})
         total_memories = sum(mem.get("collections", {}).values())
@@ -205,7 +203,7 @@ class CLI:
                     if v:
                         lines.append(f"  [dim]{k}:[/dim] {v}")
 
-        return "\n".join(lines) if lines else result.final_response
+        return "\n".join(lines) if lines else result.response
 
     async def _handle_advise(self, result: BrainResponse):
         self.console.print()
@@ -220,7 +218,7 @@ class CLI:
         else:
             self.console.print(
                 Panel(
-                    result.final_response,
+                    result.response,
                     title=f"[bold blue]Review[/bold blue] [dim]({result.gate_decision.reason})[/dim]",
                     border_style="blue",
                 )
@@ -239,7 +237,7 @@ class CLI:
                 result = await self.brain.think_approved(result)
             self._print_response(result, 0)
         elif action == "edit":
-            edited = Prompt.ask("[bold]Edit body[/bold]", default=result.final_response)
+            edited = Prompt.ask("[bold]Edit body[/bold]", default=result.response)
             result.final_response = edited
             self._print_response(result, 0)
         else:

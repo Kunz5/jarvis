@@ -22,13 +22,13 @@ _file_handler = logging.FileHandler(LOG_DIR / "jarvis.log", encoding="utf-8")
 _file_handler.setFormatter(_fmt)
 _file_handler.setLevel(logging.DEBUG)
 
+# Console output — only show CRITICAL errors to user (everything else in logs/jarvis.log)
+# Set JARVIS_DEBUG=1 to see debug output on console
+DEBUG_MODE = os.getenv("JARVIS_DEBUG", "").lower() in ("1", "true", "yes")
+
 _console_handler = logging.StreamHandler(sys.stderr)
 _console_handler.setFormatter(_fmt)
-_console_handler.setLevel(logging.WARNING)  # Only warnings+ to console by default
-
-DEBUG_MODE = os.getenv("JARVIS_DEBUG", "").lower() in ("1", "true", "yes")
-if DEBUG_MODE:
-    _console_handler.setLevel(logging.DEBUG)
+_console_handler.setLevel(logging.DEBUG if DEBUG_MODE else logging.CRITICAL)
 
 
 def get_logger(name: str) -> logging.Logger:

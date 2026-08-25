@@ -1,11 +1,18 @@
 """
-JARVIS Brain — v3.2 (Speed-optimized)
+JARVIS Brain — v3.1 Production Orchestrator
 
-Changes from v3.1:
-- Single LLM call per request (structuring merged into main call)
-- Structuring layer only fires when params are genuinely incomplete
-- Memory embedding skipped when collections are empty (avoids cold-start cost)
-- Groq primary throughout
+Execution pipeline:
+  Step 0 — Input Polishing        (deterministic, always runs)
+  Step 1 — Intent Router          (deterministic fast path)
+  Step 2 — LLM Structuring Layer  (intelligence: params + tone + grammar)
+  Step 3 — Param Completion       (state: fill missing IDs)
+  Step 4 — Autonomy Gate          (tool-level safety)
+  Step 5 — Execution              (retry + self-correction)
+  Step 6 — Memory write-back
+  Step 7 — Response generation
+
+The LLM Structuring Layer (Step 2) is NOT a fallback.
+It is the intelligence that transforms messy human language into perfect params.
 """
 
 import asyncio
@@ -21,7 +28,7 @@ from core.state_manager import StateManager
 from core.json_parser import parse_llm_json
 from core.tool_output import standardize, is_success, get_message
 from core.logger import get_logger, EventLogger
-from core.input_polisher import polish_punctuation
+from core.input_polisher import polish_punctuation, EmailParser
 from core.llm_structuring import LLMStructuringLayer
 from memory.store import MemorySystem
 from tools.registry import ToolRegistry
@@ -81,51 +88,44 @@ class Brain:
         self._ready = True
         log.info("Brain initialized.")
 
-    # ─────────────────────────────────────────────
-    # MAIN THINK LOOP
-    # ─────────────────────────────────────────────
-
     async def think(self, user_input: str, force_execute: bool = False) -> BrainResponse:
         if not self._ready:
             raise RuntimeError("Brain not initialized.")
 
-        # Step 0: Polish input (deterministic, instant)
+        # Step 0: Polish
         polished = polish_punctuation(user_input)
         self.state.update(last_input=polished)
 
-        # Step 1: Deterministic router (instant — no LLM)
+        # Step 1: Deterministic router
         route = self.router.route(polished)
-
-        # Step 2: Single LLM call (or pure deterministic if router is confident)
         parsed, used_llm, routed = await self._build_parsed(polished, route)
 
-        # Step 3: Tool guarantee — inject from router if LLM gave nothing
+        # Step 2: LLM Structuring Layer (intelligence — always runs for email/calendar)
+        parsed = await self._run_structuring_layer(parsed, polished, route)
+
+        # Step 3: Tool guarantee
         if route and not parsed.get("tool_calls") and route.confidence >= ROUTER_CONFIDENCE_THRESHOLD:
             parsed = self._inject_tool_calls(parsed, route)
 
-        # Step 4: Structuring — ONLY when params are genuinely incomplete
-        # This is the key speed fix: no second LLM call if params are already complete
-        parsed = await self._structure_if_needed(parsed, polished)
-
-        # Step 5: Fill missing IDs from state
+        # Step 4: Param completion from state
         parsed = self._complete_params_from_state(parsed)
 
-        # Step 6: Autonomy gate (deterministic)
+        # Step 5: Autonomy gate
         gate_decision = self.gate.evaluate(parsed)
 
-        # Step 7: Execute tools
+        # Step 6: Execute
         tool_results = []
         if gate_decision.can_proceed or force_execute:
             tool_results = await self._execute_with_retry(parsed.get("tool_calls", []), polished)
             self._update_state_from_results(parsed.get("tool_calls", []), tool_results)
 
-        # Step 8: Memory (non-blocking write)
+        # Step 7: Memory
         self.memory.add_to_short_term("user", polished)
         self.memory.add_to_short_term("assistant", parsed.get("response", ""))
         if parsed.get("memory_save"):
             await self.memory.process_memory_saves(parsed["memory_save"])
 
-        # Step 9: Final response
+        # Step 8: Build response
         final = self._build_final_response(parsed, tool_results)
 
         return BrainResponse.from_parsed(
@@ -147,27 +147,12 @@ class Brain:
         brain_response.gate_decision.can_proceed = True
         return brain_response
 
-    # ─────────────────────────────────────────────
-    # STEP 2: SINGLE LLM CALL
-    # ─────────────────────────────────────────────
+    # ── Step 1 helper ──────────────────────────────────────────────────────
 
-    async def _build_parsed(
-        self, user_input: str, route: Optional[RouteResult]
-    ) -> tuple[dict, bool, bool]:
-        """
-        ONE LLM call per request.
-        Fast path: router is confident + params complete → skip LLM entirely.
-        Normal path: one Groq call with full context.
-        """
-        # Fast path — deterministic routing, no LLM needed
-        if (
-            route
-            and route.confidence >= ROUTER_CONFIDENCE_THRESHOLD
-            and not route.requires_llm_params
-        ):
+    async def _build_parsed(self, user_input: str, route: Optional[RouteResult]) -> tuple[dict, bool, bool]:
+        if route and route.confidence >= ROUTER_CONFIDENCE_THRESHOLD and not route.requires_llm_params:
             return self._route_to_parsed(route, user_input), False, True
 
-        # Single LLM call with full enriched context
         system_prompt = await self.context_builder.build_system_prompt(user_input)
         conversation_history = self.memory.get_short_term()
         complexity = self.context_builder.estimate_complexity(user_input)
@@ -181,7 +166,6 @@ class Brain:
                 parsed = self._inject_tool_calls(parsed, route)
             return parsed, True, False
 
-        # LLM failed — router fallback
         if route:
             log.warning("LLM failed — using router fallback")
             parsed = self._route_to_parsed(route, user_input)
@@ -191,73 +175,54 @@ class Brain:
         log.error("LLM and router both failed")
         return {
             "intent_type": "chat", "confidence": 0.0, "autonomy_level": "execute",
-            "response": "I'm having trouble reaching the AI model. Is Groq configured? Check your GROQ_API_KEY in .env",
+            "response": "I'm having trouble reaching the AI model. Please check that Ollama is running (`ollama serve`).",
             "tool_calls": [], "memory_save": [],
         }, False, False
 
-    # ─────────────────────────────────────────────
-    # STEP 4: CONDITIONAL STRUCTURING
-    # Only fires a second LLM call when truly needed
-    # ─────────────────────────────────────────────
+    # ── Step 2: LLM Structuring Layer ─────────────────────────────────────
 
-    async def _structure_if_needed(self, parsed: dict, user_input: str) -> dict:
+    async def _run_structuring_layer(
+        self, parsed: dict, user_input: str, route: Optional[RouteResult]
+    ) -> dict:
         """
-        Run the LLM structuring layer ONLY when params are incomplete.
-
-        For email: skip if 'to' AND 'body' are already present.
-        For calendar: skip if 'title' AND 'start' are already present.
-
-        This prevents the double-LLM-call slowdown on every request.
+        Proactive intelligence step.
+        Runs for email and calendar to ensure human-quality params.
         """
-        for tc in parsed.get("tool_calls", []):
+        tool_calls = parsed.get("tool_calls", [])
+
+        # If no tool_calls yet but router detected email intent, create a shell
+        if not tool_calls and route and route.domain == "gmail":
+            tool_calls = [{"tool": route.tool, "params": route.params or {}}]
+            parsed["tool_calls"] = tool_calls
+
+        for tc in tool_calls:
             tool = tc.get("tool", "")
             params = tc.get("params", {})
 
-            # ── Email tools ────────────────────────────────────────────────
             if tool in ("gmail_send", "gmail_draft", "gmail_reply"):
-                needs_to   = not params.get("to")
-                needs_body = not params.get("body")
+                structured = await self.structuring.structure_email(user_input, partial_params=params)
 
-                if needs_to or needs_body:
-                    # Params incomplete — call structuring layer
-                    log.info(f"Email params incomplete (to={bool(params.get('to'))}, body={bool(params.get('body'))}) — structuring")
-                    structured = await self.structuring.structure_email(user_input, partial_params=params)
+                if structured.pop("_recipient_is_name", False):
+                    parsed["response"] = (
+                        f"Drafted the email, but '{structured.get('to')}' "
+                        f"doesn't look like an email address — please provide a valid one before sending."
+                    )
+                    parsed["autonomy_level"] = "advise"
 
-                    if structured.pop("_recipient_is_name", False):
-                        parsed["response"] = (
-                            f"Drafted the email, but '{structured.get('to')}' "
-                            f"doesn't look like a valid email address. Please provide the full address before sending."
-                        )
-                        parsed["autonomy_level"] = "advise"
-
-                    tc["params"] = {**params, **structured}
-                else:
-                    # Params already complete — just append the sign-off to body
-                    body = params.get("body", "")
-                    if body and "Sent by J.A.R.V.I.S" not in body:
-                        from core.llm_structuring import EMAIL_SIGNOFF
-                        tc["params"]["body"] = body.rstrip() + EMAIL_SIGNOFF
-
+                tc["params"] = {**params, **structured}
                 if tool == "gmail_send":
                     parsed["autonomy_level"] = "approve"
+                log.info(f"Email structured: to={tc['params'].get('to')}, subject={tc['params'].get('subject')}")
 
-            # ── Calendar create ────────────────────────────────────────────
             elif tool == "calendar_create":
-                needs_title = not params.get("title")
-                needs_start = not params.get("start")
-
-                if needs_title or needs_start:
-                    # Params incomplete — call structuring layer
-                    log.info(f"Calendar params incomplete (title={bool(params.get('title'))}, start={bool(params.get('start'))}) — structuring")
+                if not params.get("title") or not params.get("start"):
                     structured = await self.structuring.structure_calendar(user_input, partial_params=params)
                     tc["params"] = {**params, **structured}
-                # else: params complete, skip — no second LLM call
+                    log.info(f"Calendar structured: title={tc['params'].get('title')}, start={tc['params'].get('start')}")
 
         return parsed
 
-    # ─────────────────────────────────────────────
-    # HELPERS
-    # ─────────────────────────────────────────────
+    # ── Helpers ────────────────────────────────────────────────────────────
 
     def _route_to_parsed(self, route: RouteResult, user_input: str) -> dict:
         return {
@@ -315,9 +280,7 @@ class Brain:
             tc["params"] = params
         return parsed
 
-    # ─────────────────────────────────────────────
-    # EXECUTION
-    # ─────────────────────────────────────────────
+    # ── Execution ──────────────────────────────────────────────────────────
 
     async def _execute_with_retry(self, tool_calls: list[dict], context: str) -> list[dict]:
         results = []
@@ -356,10 +319,6 @@ class Brain:
         if attempt == 0:
             return fixed
         return None
-
-    # ─────────────────────────────────────────────
-    # STATE UPDATE
-    # ─────────────────────────────────────────────
 
     def _update_state_from_results(self, tool_calls: list[dict], tool_results: list[dict]):
         for tc, tr in zip(tool_calls, tool_results):
@@ -409,14 +368,11 @@ class Brain:
 
             self.state.record_action(tool, tc.get("params", {}), result["status"])
 
-    # ─────────────────────────────────────────────
-    # RESPONSE BUILDER
-    # ─────────────────────────────────────────────
-
     def _build_final_response(self, parsed: dict, tool_results: list) -> str:
         response = parsed.get("response", "")
         if tool_results:
-            outputs, errors = [], []
+            outputs = []
+            errors = []
             for tr in tool_results:
                 r = tr["result"]
                 if is_success(r):

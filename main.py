@@ -4,12 +4,6 @@ JARVIS - Personal AI Operating System
 Phase 1: Brain + CLI + Memory + Autonomy Gate
 """
 
-import os
-from dotenv import load_dotenv
-
-load_dotenv()
-print("GROQ:", os.getenv("GROQ_API_KEY"))  # 🔥 THIS LINE FIXES EVERYTHING
-
 import asyncio
 import sys
 from interface.cli import CLI

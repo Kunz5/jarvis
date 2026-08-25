@@ -1,16 +1,16 @@
 """
-JARVIS Intent Router
+JARVIS Intent Router — v3.1
 Deterministic pre-LLM classification layer.
 
-Classifies domain + action from raw user input using:
-  - keyword detection
-  - regex patterns
-  - heuristic scoring
+Extended for natural conversational patterns:
+  "email sir saying i wont come"        → gmail_send, requires_llm_params=True
+  "block 4 to 6 for physics"            → calendar_create, params extracted
+  "check my emails"                     → gmail_inbox
+  "send it"                             → gmail_send (reference resolution)
+  "reschedule the meeting to 5pm"       → calendar_update
 
-This layer OVERRIDES the LLM when confidence >= threshold.
-The LLM is consulted only when confidence is low.
-
-No external dependencies. No LLM calls. Always fast.
+The router classifies domain + action fast.
+The LLM Structuring Layer then fills params intelligently.
 """
 
 import re
@@ -20,28 +20,28 @@ from typing import Optional
 from core.logger import get_logger, EventLogger
 from core.time_parser import TimeParser
 from core.state_manager import StateManager
+from core.input_polisher import EmailParser
 
 log = get_logger("intent_router")
 
-# Confidence threshold to skip LLM entirely
 ROUTER_CONFIDENCE_THRESHOLD = 0.80
 
 
 @dataclass
 class RouteResult:
-    domain: str                    # "calendar" | "gmail" | "drive" | "system" | "chat"
-    action: str                    # e.g. "create_event", "list_inbox", "search_files"
-    tool: str                      # exact tool name in registry
-    params: dict                   # extracted parameters (may be partial)
-    confidence: float              # 0.0–1.0
-    method: str                    # "keyword" | "regex" | "heuristic" | "reference"
-    requires_llm_params: bool      # True if LLM should fill in missing params
-    raw_input: str                 # original input for reference
-    reference_entity: Optional[object] = None  # resolved entity if "it"/"that" used
+    domain: str
+    action: str
+    tool: str
+    params: dict
+    confidence: float
+    method: str
+    requires_llm_params: bool
+    raw_input: str
+    reference_entity: Optional[object] = None
 
 
 # ─────────────────────────────────────────────
-# Domain signal tables
+# Domain signal tables — extended for natural language
 # ─────────────────────────────────────────────
 
 CALENDAR_CREATE = [
@@ -58,29 +58,33 @@ CALENDAR_READ = [
 CALENDAR_UPDATE = [
     "reschedule", "move event", "change event", "update event",
     "shift event", "edit event", "push back", "move meeting",
-    "change time", "earlier", "later",
+    "change time", "move it to", "push it to",
 ]
 CALENDAR_DELETE = [
     "cancel event", "delete event", "remove event", "cancel meeting",
     "remove from calendar",
 ]
 
+# Extended — catches "email X saying Y", "message X that Y", "tell X that"
+GMAIL_SEND = [
+    "send email", "send it", "send the email", "send the draft",
+    "send that", "send the message", "send mail",
+    "email saying", "email him saying", "email her saying",
+    "email them saying", "email sir saying", "email ma'am saying",
+    "message saying", "write to", "drop an email",
+]
+GMAIL_DRAFT = [
+    "draft email", "write email", "compose email", "write a message",
+    "prepare email", "draft a",
+]
 GMAIL_READ = [
     "check email", "read email", "show inbox", "my emails",
     "unread", "latest email", "new emails", "any emails",
-    "what emails", "check inbox",
+    "what emails", "check inbox", "open inbox",
 ]
 GMAIL_SEARCH = [
     "find email", "search email", "email from", "email about",
     "emails from", "any mail from",
-]
-GMAIL_DRAFT = [
-    "draft email", "write email", "compose email", "write a message",
-    "prepare email", "draft a", "write to",
-]
-GMAIL_SEND = [
-    "send email", "send it", "send the email", "send the draft",
-    "send that", "send the message",
 ]
 GMAIL_REPLY = [
     "reply", "reply to", "respond to", "write back",
@@ -98,46 +102,47 @@ DRIVE_READ = [
     "read file", "open file", "show file", "view file",
     "read document", "open document",
 ]
-DRIVE_UPLOAD = [
-    "upload", "upload to drive", "save to drive",
-]
+DRIVE_UPLOAD = ["upload", "upload to drive", "save to drive"]
 DRIVE_CREATE = [
     "create doc", "new doc", "create document", "new document",
     "create folder", "new folder",
 ]
 
-REFERENCE_SIGNALS = [
-    "send it", "send that", "do it", "it", "that", "this",
-    "the event", "the email", "the draft", "the meeting",
-    "that event", "that email", "that draft", "that meeting",
-    "the last", "the previous",
+# Natural email patterns — "email X" where X is a name/address
+# These are handled specially in _detect_natural_email()
+NATURAL_EMAIL_PATTERNS = [
+    r'\bemail\s+\S+\s+(?:saying|that|about|with|to\s+say)',  # "email John saying"
+    r'\bsend\s+\S+\s+(?:a\s+)?(?:message|mail|email)',         # "send John a message"
+    r'\blet\s+\S+\s+know\b',                                   # "let John know"
+    r'\btell\s+\S+\s+(?:that|about)',                          # "tell John that"
+    r'\bwrite\s+(?:to\s+)?\S+@\S+',                           # "write to x@y.com"
+    r'\b(?:message|mail|email)\s+[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}',  # "email x@y.com"
 ]
 
 
 class IntentRouter:
-    """
-    Stateless intent router. Given raw user input, returns a RouteResult.
-    Uses StateManager for reference resolution.
-    """
 
     def __init__(self):
         self._state = StateManager.get()
         self._tp = TimeParser()
 
     def route(self, user_input: str) -> Optional[RouteResult]:
-        """
-        Main routing method. Returns RouteResult if confident, None if LLM should handle.
-        """
         text = user_input.strip()
         t = text.lower()
 
-        # 1. Reference resolution pass ("send it", "delete that")
-        ref_result = self._try_resolve_reference(t, text)
-        if ref_result and ref_result.confidence >= ROUTER_CONFIDENCE_THRESHOLD:
-            EventLogger.intent(text, ref_result.domain, ref_result.confidence, ref_result.method)
-            return ref_result
+        # 1. Reference resolution ("send it", "delete that")
+        ref = self._try_resolve_reference(t, text)
+        if ref and ref.confidence >= ROUTER_CONFIDENCE_THRESHOLD:
+            EventLogger.intent(text, ref.domain, ref.confidence, ref.method)
+            return ref
 
-        # 2. Domain scoring
+        # 2. Natural email detection (before keyword scoring)
+        natural_email = self._detect_natural_email(t, text)
+        if natural_email:
+            EventLogger.intent(text, "gmail", natural_email.confidence, natural_email.method)
+            return natural_email
+
+        # 3. Keyword domain scoring
         scores = {
             "calendar_create": self._score(t, CALENDAR_CREATE),
             "calendar_read":   self._score(t, CALENDAR_READ),
@@ -158,7 +163,6 @@ class IntentRouter:
         best_action, best_score = max(scores.items(), key=lambda x: x[1])
 
         if best_score < 0.40:
-            # No domain match — let LLM handle
             EventLogger.intent(text, "chat", best_score, "no_match")
             return None
 
@@ -166,11 +170,53 @@ class IntentRouter:
         EventLogger.intent(text, result.domain, result.confidence, result.method)
         return result
 
-    # ─── Reference resolution ───────────────────
+    # ── Natural email detection ──────────────────────────────────────────
+
+    def _detect_natural_email(self, t: str, original: str) -> Optional[RouteResult]:
+        """
+        Detect natural email commands that don't use explicit "send email" phrasing.
+        Examples:
+          "email sir saying i wont come tomorrow"
+          "email reshmanarang@gmail.com that the meeting is postponed"
+          "tell john@work.com I'll be late"
+        """
+        for pattern in NATURAL_EMAIL_PATTERNS:
+            if re.search(pattern, t, re.IGNORECASE):
+                # Extract whatever params we can — LLM structuring will handle the rest
+                params = EmailParser.parse(original)
+                return RouteResult(
+                    domain="gmail",
+                    action="send",
+                    tool="gmail_send",
+                    params=params,
+                    confidence=0.82,
+                    method="natural_email",
+                    requires_llm_params=True,  # Always let LLM structure the body
+                    raw_input=original,
+                )
+
+        # Catch "email X" where X contains an @ sign (direct address)
+        m = re.search(r'\bemail\s+([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})', t)
+        if m:
+            params = EmailParser.parse(original)
+            if not params.get("to"):
+                params["to"] = m.group(1)
+            return RouteResult(
+                domain="gmail",
+                action="send",
+                tool="gmail_send",
+                params=params,
+                confidence=0.88,
+                method="natural_email",
+                requires_llm_params=True,
+                raw_input=original,
+            )
+
+        return None
+
+    # ── Reference resolution ─────────────────────────────────────────────
 
     def _try_resolve_reference(self, t: str, original: str) -> Optional[RouteResult]:
-        """Resolve "send it", "delete that event", "reschedule the meeting"."""
-
         # "send it" / "send that" / "send the draft"
         if re.search(r"\bsend\s+(it|that|the\s+(?:email|draft|message))\b", t):
             draft_id = self._state.get_field("last_draft_id")
@@ -189,16 +235,12 @@ class IntentRouter:
                     reference_entity=ref,
                 )
 
-        # "reschedule it" / "move that event"
-        if re.search(r"\b(reschedule|move|shift|change\s+time)\b", t):
+        # "reschedule it" / "move that event to X"
+        if re.search(r"\b(reschedule|move|shift|change\s+time|push\s+(?:it|back|forward))\b", t):
             event_id = self._state.get_field("last_event_id")
             if event_id:
-                # Try to extract new time from the same input
                 new_start = self._tp.parse(original)
-                params = {
-                    "event_id": event_id,
-                    "start": new_start.isoformat() if new_start else "",
-                }
+                params = {"event_id": event_id, "start": new_start.isoformat() if new_start else ""}
                 return RouteResult(
                     domain="calendar", action="update", tool="calendar_update",
                     params=params, confidence=0.88 if new_start else 0.70,
@@ -217,7 +259,7 @@ class IntentRouter:
                     raw_input=original, reference_entity=entity,
                 )
 
-        # "reply to it" / "reply to that"
+        # "reply to it" / "reply to that email"
         if re.search(r"\breply\b", t):
             msg_id = self._state.get_field("last_message_id")
             if msg_id:
@@ -230,13 +272,9 @@ class IntentRouter:
 
         return None
 
-    # ─── Result builder ─────────────────────────
+    # ── Result builder ───────────────────────────────────────────────────
 
     def _build_result(self, action: str, score: float, original: str, t: str) -> RouteResult:
-        """Build a RouteResult with extracted parameters for the given action."""
-
-        domain, act = action.split("_", 1)
-
         tool_map = {
             "calendar_create": "calendar_create",
             "calendar_read":   "calendar_list",
@@ -253,59 +291,54 @@ class IntentRouter:
             "drive_upload":    "drive_upload",
             "drive_create":    "drive_create_doc",
         }
+        domain = action.split("_")[0]
         tool = tool_map.get(action, action)
-
-        # Extract params based on action
         params = {}
         requires_llm = True
 
         if action == "calendar_create":
             params, requires_llm = self._extract_calendar_create_params(original, t)
-
         elif action == "calendar_read":
             params = self._extract_calendar_read_params(t)
             requires_llm = False
-
         elif action == "gmail_read":
             params = {"max_results": 10, "unread_only": "unread" in t}
             requires_llm = False
-
+        elif action == "gmail_send":
+            params = EmailParser.parse(original)
+            requires_llm = not EmailParser.is_complete(params)
+        elif action == "gmail_draft":
+            params = EmailParser.parse(original)
+            requires_llm = not EmailParser.is_complete(params)
+        elif action == "gmail_reply":
+            params = {
+                "message_id": self._state.get_field("last_message_id") or "",
+                "body": self._extract_reply_body(original),
+            }
+            requires_llm = not bool(params["body"])
         elif action == "gmail_search":
-            query = self._extract_search_query(t, ["find email", "search email", "email from", "email about", "emails from"])
+            query = self._strip_command(t, ["find email", "search email", "email from", "email about", "emails from"])
             params = {"query": query or original}
             requires_llm = not bool(query)
-
         elif action == "drive_search":
-            query = self._extract_search_query(t, ["find file", "search drive", "find in drive", "look for", "find my", "find document"])
+            query = self._strip_command(t, ["find file", "search drive", "find in drive", "look for", "find my", "find document"])
             params = {"query": query or original}
             requires_llm = not bool(query)
-
         elif action == "drive_list":
             params = {"folder_id": "root"}
             requires_llm = False
 
+        action_name = action.split("_", 1)[1] if "_" in action else action
         return RouteResult(
-            domain=domain,
-            action=act,
-            tool=tool,
-            params=params,
-            confidence=min(score + 0.15, 1.0),  # bump confidence for matched actions
-            method="keyword",
-            requires_llm_params=requires_llm,
-            raw_input=original,
+            domain=domain, action=action_name, tool=tool, params=params,
+            confidence=min(score + 0.15, 1.0), method="keyword",
+            requires_llm_params=requires_llm, raw_input=original,
         )
 
-    # ─── Parameter extractors ───────────────────
+    # ── Param extractors ─────────────────────────────────────────────────
 
     def _extract_calendar_create_params(self, original: str, t: str):
-        """
-        Extract title, start, duration from calendar creation input.
-        "block 4 to 8 for chem" → title="Chem", start=today 4pm, duration=240
-        "schedule physics at 3pm for 2 hours" → title="Physics", start=3pm, duration=120
-        """
         params = {}
-
-        # Try range extraction first: "4 to 8", "10am-12pm"
         start_dt, end_dt = TimeParser.parse_range(original)
         if start_dt:
             params["start"] = TimeParser.format_iso(start_dt)
@@ -313,18 +346,15 @@ class IntentRouter:
                 params["end"] = TimeParser.format_iso(end_dt)
                 params["duration_minutes"] = int((end_dt - start_dt).total_seconds() / 60)
         else:
-            # Single time
             start_dt = TimeParser.parse(original)
             if start_dt:
                 params["start"] = TimeParser.format_iso(start_dt)
 
-        # Duration extraction
         if "duration_minutes" not in params:
             dur = TimeParser.duration_minutes(original)
             if dur:
                 params["duration_minutes"] = dur
 
-        # Title extraction — everything after "for" or the subject keyword
         title = self._extract_event_title(t)
         if title:
             params["title"] = title
@@ -333,22 +363,15 @@ class IntentRouter:
         return params, requires_llm
 
     def _extract_event_title(self, t: str) -> str:
-        """Extract event title from natural language."""
-        # "for X" pattern
         m = re.search(r"\bfor\s+([a-zA-Z][a-zA-Z\s]{1,40}?)(?:\s+(?:at|from|until|to|\d).*)?$", t)
         if m:
             return m.group(1).strip().title()
-
-        # "study X" / "study session for X"
         m = re.search(r"\bstudy\s+(?:session\s+(?:for\s+)?)?([a-zA-Z][a-zA-Z\s]{1,30}?)(?:\s+(?:at|from|\d).*)?$", t)
         if m:
             return m.group(1).strip().title()
-
-        # "X meeting" / "X session"
         m = re.search(r"\b([a-zA-Z][a-zA-Z\s]{1,20}?)\s+(?:meeting|session|class|lecture|tutorial)\b", t)
         if m:
             return m.group(0).strip().title()
-
         return ""
 
     def _extract_calendar_read_params(self, t: str) -> dict:
@@ -363,32 +386,34 @@ class IntentRouter:
             params["days_ahead"] = 30
         return params
 
-    def _extract_search_query(self, t: str, strip_phrases: list) -> str:
-        """Strip command words to get the actual search query."""
+    def _strip_command(self, t: str, phrases: list) -> str:
         result = t
-        for phrase in strip_phrases:
+        for phrase in phrases:
             result = result.replace(phrase, "").strip()
-        # Clean up
         result = re.sub(r"^\s*(a|an|the|some|my)\s+", "", result).strip()
         return result if len(result) > 2 else ""
 
-    # ─── Scoring ────────────────────────────────
+    def _extract_reply_body(self, original: str) -> str:
+        m = re.search(r'(?:saying|with|body|message)[:\s]+["\']?(.+?)["\']?\s*$', original, re.IGNORECASE | re.DOTALL)
+        if m:
+            return m.group(1).strip().strip("\"'")
+        m = re.search(r'\breply(?:\s+to\s+\S+)?\s+(.+)', original, re.IGNORECASE | re.DOTALL)
+        if m:
+            body = m.group(1).strip()
+            if len(body) > 5:
+                return body
+        return ""
+
+    # ── Scoring ──────────────────────────────────────────────────────────
 
     @staticmethod
     def _score(text: str, signals: list) -> float:
-        """
-        Score text against a list of signal phrases.
-        Exact phrase match > word-level partial match.
-        Returns 0.0–1.0.
-        """
         best = 0.0
         for sig in signals:
             if sig in text:
-                # Longer matches score higher
                 score = min(0.5 + len(sig) / 60, 1.0)
                 best = max(best, score)
 
-        # Word-level fallback
         if best < 0.3:
             words = set(text.split())
             for sig in signals:

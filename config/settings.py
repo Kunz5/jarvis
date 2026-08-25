@@ -1,35 +1,54 @@
 """
-JARVIS Configuration — v3.1 (Groq Primary)
-Edit USER_PROFILE with your personal details.
+JARVIS Configuration
+Edit this file to set your profile, preferences, and system settings.
 """
 
 # ─────────────────────────────────────────────
-# USER PROFILE — loaded on every boot
+# USER PROFILE — JARVIS loads this on every boot
 # ─────────────────────────────────────────────
 USER_PROFILE = {
-    "name": "Kunal",                           # Your name
-    "timezone": "Asia/Kolkata",               # Your timezone
-    "location": "Mumbai, India",              # Your city
+    "name": "User",                          # Your name
+    "timezone": "Asia/Kolkata",              # Your timezone
+    "location": "Mumbai, India",             # Your city
     "language": "English",
 
+    # Academic context
     "role": "Student",
-    "subjects": [],                            # e.g. ["Mathematics", "Physics", "CS"]
-    "institution": "",
-    "study_goals": [],
-    "current_projects": [],
+    "subjects": [],                          # e.g. ["Mathematics", "Physics", "CS"]
+    "institution": "",                       # Your school/university
+    "study_goals": [],                       # e.g. ["Ace finals", "Learn ML"]
+    "current_projects": [],                  # Active projects JARVIS should know about
 
-    "response_style": "concise",
-    "formality": "casual",
-    "proactive_suggestions": True,
+    # Preferences
+    "response_style": "concise",            # "concise" | "detailed"
+    "formality": "casual",                  # "casual" | "professional"
+    "proactive_suggestions": True,          # JARVIS suggests improvements unprompted
 }
 
 # ─────────────────────────────────────────────
-# LLM CONFIG — Groq primary, Ollama fallback
+# LLM CONFIG — Local models via Ollama
 # ─────────────────────────────────────────────
 LLM = {
-    # PRIMARY — Groq cloud (fast, free, frontier quality)
-    # Requires GROQ_API_KEY in your .env file
+    # Primary brain - best quality for your 16GB RAM + Nvidia GPU
     "primary": {
+        "provider": "ollama",
+        "model": "llama3.1:8b",             # Change to qwen3.5:35b-a3b after download
+        "base_url": "http://localhost:11434",
+        "temperature": 0.1,                 # Low = more deterministic, better for tasks
+        "context_window": 32768,
+    },
+
+    # Fast model - for simple tasks, rapid responses
+    "fast": {
+        "provider": "ollama",
+        "model": "llama3.1:8b",
+        "base_url": "http://localhost:11434",
+        "temperature": 0.1,
+        "context_window": 8192,
+    },
+
+    # Cloud fallback - Groq free tier (optional, requires GROQ_API_KEY in .env)
+    "cloud_fallback": {
         "provider": "groq",
         "model": "llama-3.3-70b-versatile",
         "base_url": "https://api.groq.com/openai/v1",
@@ -37,30 +56,11 @@ LLM = {
         "context_window": 128000,
     },
 
-    # FAST — Groq smaller model for simple/quick tasks (even faster)
-    "fast": {
-        "provider": "groq",
-        "model": "llama-3.1-8b-instant",
-        "base_url": "https://api.groq.com/openai/v1",
-        "temperature": 0.1,
-        "context_window": 128000,
-    },
-
-    # FALLBACK — Local Ollama (offline / when Groq is unavailable)
-    # Requires Ollama running: ollama serve
-    "local_fallback": {
-        "provider": "ollama",
-        "model": "qwen2.5:14b",
-        "base_url": "http://localhost:11434",
-        "temperature": 0.1,
-        "context_window": 32768,
-    },
-
     # Routing rules
     "routing": {
-        "simple_tasks": "fast",          # use fast Groq model for quick tasks
-        "complex_tasks": "primary",      # use full 70B for reasoning/email/calendar
-        "fallback_on_failure": True,     # fall back to Ollama if Groq fails
+        "simple_tasks": "fast",             # reminders, file ops, quick lookups
+        "complex_tasks": "primary",         # research, planning, reasoning
+        "fallback_on_failure": True,        # auto-fallback to cloud if local fails
         "max_retries": 2,
     }
 }
@@ -69,15 +69,15 @@ LLM = {
 # MEMORY CONFIG
 # ─────────────────────────────────────────────
 MEMORY = {
-    "db_path": "./data/memory",
-    "embedding_model": "all-MiniLM-L6-v2",
-    "top_k_retrieval": 5,
-    "max_short_term": 20,
-    "auto_save": True,
+    "db_path": "./data/memory",             # ChromaDB storage path
+    "embedding_model": "all-MiniLM-L6-v2", # Local embedding model (fast, free)
+    "top_k_retrieval": 5,                   # How many memory chunks to inject per request
+    "max_short_term": 20,                   # Messages to keep in active context
+    "auto_save": True,                      # Auto-save important info from conversations
     "collections": {
-        "episodic":    "jarvis_episodic",
-        "semantic":    "jarvis_semantic",
-        "preferences": "jarvis_prefs",
+        "episodic": "jarvis_episodic",      # Events, tasks, conversations
+        "semantic": "jarvis_semantic",      # Facts, knowledge, notes
+        "preferences": "jarvis_prefs",     # User preferences learned over time
     }
 }
 
@@ -85,30 +85,64 @@ MEMORY = {
 # AUTONOMY GATE CONFIG
 # ─────────────────────────────────────────────
 AUTONOMY = {
+    # Confidence threshold to auto-execute (0.0 - 1.0)
     "execute_threshold": 0.85,
+
+    # Task categories and their default autonomy level
     "task_levels": {
+        # Always execute immediately
         "auto_execute": [
-            "answer_question", "search_web", "read_file", "create_note",
-            "set_reminder", "study_plan", "summarize", "explain",
-            "calculate", "translate",
-            "calendar_list", "calendar_today", "calendar_free_slots",
+            "answer_question",
+            "search_web",
+            "read_file",
+            "create_note",
+            "set_reminder",
+            "study_plan",
+            "summarize",
+            "explain",
+            "calculate",
+            "translate",
+            "calendar_list",
+            "calendar_today",
+            "calendar_free_slots",
             "calendar_study_block",
-            "gmail_inbox", "gmail_search", "gmail_read",
-            "gmail_unread_count", "gmail_archive", "gmail_mark_read",
-            "drive_list", "drive_search", "drive_read",
-            "drive_storage", "drive_create_folder",
+            "gmail_inbox",
+            "gmail_search",
+            "gmail_read",
+            "gmail_unread_count",
+            "gmail_archive",
+            "gmail_mark_read",
+            "drive_list",
+            "drive_search",
+            "drive_read",
+            "drive_storage",
+            "drive_create_folder",
         ],
+        # Show draft, wait for signal
         "advise": [
-            "write_email", "write_document", "schedule_event",
-            "modify_file", "research_deep",
-            "calendar_create", "calendar_update",
-            "gmail_draft", "gmail_reply",
-            "drive_create_doc", "drive_upload",
+            "write_email",
+            "write_document",
+            "schedule_event",
+            "modify_file",
+            "research_deep",
+            "calendar_create",
+            "calendar_update",
+            "gmail_draft",
+            "gmail_reply",
+            "drive_create_doc",
+            "drive_upload",
         ],
+        # Hard stop — require explicit approval
         "require_approval": [
-            "send_email", "delete_file", "system_settings",
-            "install_software", "financial_action", "external_post",
-            "gmail_send", "calendar_delete", "drive_download",
+            "send_email",
+            "delete_file",
+            "system_settings",
+            "install_software",
+            "financial_action",
+            "external_post",
+            "gmail_send",
+            "calendar_delete",
+            "drive_download",
         ],
     }
 }
