@@ -43,7 +43,7 @@ It holds persistent memory in a vector store, resolves natural language into
 concrete tool calls, and executes them against live Google Calendar, Gmail and
 Drive APIs.
 
-**5,400 lines of Python across four development phases.** The interesting part
+**5,500 lines of Python across four development phases.** The interesting part
 is not that it calls a language model. It is everything built *around* the model
 to make that fast, repeatable, and safe enough to hand real credentials to.
 
@@ -249,7 +249,7 @@ of publication, not of original authorship.
 ## Timeline
 
 Developed in **April 2026**, across four phases, from a
-[296-line calendar CLI](https://github.com/Kunz5/calendar-assistant) written the
+[300-line calendar CLI](https://github.com/Kunz5/calendar-assistant) written the
 previous October.
 
 Published **August 2026**. The lazy package exports, the test suite, and the
