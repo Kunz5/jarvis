@@ -1,143 +1,175 @@
-# JARVIS — Personal AI Operating System
-### Phase 1: Brain + CLI + Memory + Autonomy Gate
+# JARVIS
 
-Zero cost. Fully local. No API keys required to start.
+**A local-first AI agent that runs on my own GPU and is allowed to touch my real Google account — carefully.**
 
----
+JARVIS is a personal assistant built around a local large language model. It remembers
+across sessions, parses natural language into concrete calendar and email actions, and
+executes them against live Google Workspace APIs. The interesting part is not that it
+calls an LLM — it is everything built *around* the LLM to make that safe and reliable.
 
-## What this is
+```
+> block 4 to 6 tomorrow for physics
+  → calendar_create   {start: 2026-08-26T16:00+05:30, end: 18:00, title: "Physics"}
+  ⚠ ADVISE — draft shown, awaiting confirmation
 
-A fully offline AI assistant that runs on your machine using local LLMs via Ollama.
-- **Brain**: Qwen2.5 14B or Qwen3.5 35B-A3B (local, CUDA-accelerated on your Nvidia GPU)
-- **Memory**: ChromaDB vector store — JARVIS never forgets, never asks you to repeat yourself
-- **Autonomy Gate**: Execute/Advise/Approve — intelligent action routing with no friction
-- **Tools**: File system, web search, notes, reminders, system control
-
----
-
-## Requirements
-
-- Python 3.10+
-- 16GB RAM
-- Nvidia GPU (CUDA) — for fast local inference
-- ~10GB disk space for models
-
----
-
-## Setup (one time)
-
-```bash
-# 1. Clone / navigate to this folder
-cd jarvis
-
-# 2. Run setup
-python setup.py
-
-# 3. Edit your profile
-# Open config/settings.py and fill in USER_PROFILE with your name, subjects, goals
+> what's on my plate today
+  → calendar_today    ✓ executed
 ```
 
 ---
 
-## Running JARVIS
+## Why I built it
 
-```bash
-# Terminal 1 — start the LLM server
-ollama serve
-
-# Terminal 2 — start JARVIS
-python main.py
-```
-
----
-
-## Upgrading to best model (recommended)
-
-After setup, download the highest-quality model for your hardware:
-
-```bash
-# Best for 16GB RAM + Nvidia GPU (MoE — fast + smart)
-ollama pull qwen3.5:35b-a3b
-
-# Then update config/settings.py:
-# LLM["primary"]["model"] = "qwen3.5:35b-a3b"
-```
-
----
-
-## CLI Commands
-
-| Command | Action |
-|---|---|
-| `/help` | Show all commands |
-| `/memory` | Show memory stats |
-| `/memory <query>` | Search your memories |
-| `/clear` | Clear conversation context |
-| `/reset` | Reset session, keep long-term memory |
-| `/health` | Full system status |
-| `/exit` | Quit |
-
----
-
-## Example interactions
-
-```
-[JARVIS] → What's on my study plan for today?
-[JARVIS] → Remind me to review calculus at 8pm
-[JARVIS] → Search the web for the best spaced repetition techniques
-[JARVIS] → Create a note about today's physics lecture
-[JARVIS] → Find all PDF files in my Documents folder
-[JARVIS] → Write me a 2-week study plan for my finals
-```
+I wanted an assistant that worked without sending my email, calendar and notes to a
+third-party API, and that I could actually trust with write access to my own accounts.
+Cloud assistants fail the first requirement. Most local LLM wrappers fail the second —
+they let the model decide what is safe to do, which is exactly the wrong place to put
+that decision.
 
 ---
 
 ## Architecture
 
-```
-Input → Context Builder (memory injection)
-      → Claude/LLM API (structured JSON response)
-      → Autonomy Gate (execute/advise/approve)
-      → Tool Dispatcher (file, web, system)
-      → Memory Write-back (ChromaDB)
-      → Response
+```mermaid
+flowchart TD
+    A[User input] --> B[Input Polisher]
+    B --> C{Intent Router<br/>deterministic, no LLM}
+    C -->|confidence >= 0.80| D[Params extracted directly]
+    C -->|ambiguous| E[LLM Structuring Layer]
+    E --> F[Robust JSON Parser]
+    D --> G
+    F --> G{Autonomy Gate<br/>classifies by TOOL NAME}
+    G -->|read-only| H[EXECUTE immediately]
+    G -->|creates/edits| I[ADVISE - show draft first]
+    G -->|send/delete/shell| J[APPROVE - hard stop]
+    H --> K[Tool Registry ~40 tools]
+    I --> K
+    J --> K
+    K --> L[Google Calendar / Gmail / Drive]
+    K --> M[Filesystem / notes / web search]
+    L --> N[ChromaDB memory write-back]
+    M --> N
+    N --> O[Response]
+
+    P[(Ollama<br/>Qwen2.5 local)] -.-> E
 ```
 
 ---
 
-## Phase Roadmap
+## Three decisions worth examining
 
-| Phase | Status | Description |
+### 1. The autonomy gate classifies by tool, not by intent
+
+The obvious way to decide whether an action needs confirmation is to ask the LLM how
+risky it thinks the request is. That is unreliable — the model mislabels intent, and a
+mislabel means an email gets sent that shouldn't have been.
+
+Instead, the gate ignores the model's opinion entirely and switches on the **name of the
+tool about to be called**. That mapping is a hard-coded set, not config:
+
+| Level | Behaviour | Tools |
 |---|---|---|
-| 1 | ✅ Built | Brain + CLI + Memory + Autonomy Gate |
-| 2 | Next | Google Calendar, Gmail, Drive integration |
-| 3 | Planned | Browser control (Playwright) |
-| 4 | Planned | Desktop UI (Tauri) |
-| 5 | Planned | Automation engine + proactive triggers |
-| 6 | Planned | Voice (Whisper) + OS-level control |
+| `EXECUTE` | Runs immediately | read-only: `calendar_list`, `gmail_inbox`, `drive_search`, `read_file`, `web_search` … |
+| `ADVISE` | Shows a draft, waits | `calendar_create`, `calendar_update`, `gmail_draft`, `write_file` … |
+| `APPROVE` | Hard stop, explicit confirm | `gmail_send`, `calendar_delete`, `run_command`, `delete_file` |
+| `BACKGROUND` | Silent, notifies on completion | long-running jobs |
+
+The decision is deterministic and auditable. A prompt-injection attack that convinces
+the model it is in "trusted mode" still cannot get `gmail_send` past the gate, because
+the gate never reads the model's reasoning.
+
+### 2. LLM JSON output is treated as hostile
+
+`core/json_parser.py` assumes the model will return malformed output, because it does.
+It handles plain prose where JSON was requested, truncated objects, markdown code
+fences, double-encoded JSON, and JSON embedded in surrounding chatter — trying each
+strategy in turn and falling back to a guaranteed-valid structure. It never raises and
+never silently drops fields. In practice this is the difference between an agent that
+works and one that crashes every twentieth turn.
+
+### 3. Deterministic routing before the LLM, not after
+
+`core/intent_router.py` classifies domain and action with pattern matching first. If it
+clears a 0.80 confidence threshold, the request never reaches the model at all — the
+tool call is constructed directly. The LLM is only invoked to fill in parameters it
+cannot extract. Same for time: `core/time_parser.py` resolves *"next Monday 10am"*,
+*"in 2 hours"*, *"shift by 30 mins"* and *"block 4 to 8"* to timezone-aware ISO 8601
+timestamps with no model call.
+
+This makes the common path fast and repeatable, and it means a wrong answer is a bug I
+can find rather than a sampling artefact I can only hope goes away.
 
 ---
 
-## Optional: Groq cloud fallback
+## What it can do
 
-If local inference is too slow or a model isn't available, JARVIS can fall back to
-Groq's free tier (Llama 3.3 70B — 500K tokens/day free).
+**Calendar** — list, today's agenda, create, update, delete, find free slots, create study blocks
+**Gmail** — inbox, search, read, draft, send, reply, archive, mark read, unread count
+**Drive** — list, search, read, create folder, create doc, upload
+**Local** — read/write files, search filesystem, notes, reminders, system info, run commands
+**Web** — DuckDuckGo search
+
+Memory is a ChromaDB vector store, so context persists across sessions and restarts.
+
+---
+
+## Stack
+
+`Python 3.10+` · `Ollama` (Qwen2.5 14B, CUDA) · `ChromaDB` + `sentence-transformers`
+`google-api-python-client` + OAuth 2.0 · `rich` / `prompt_toolkit` · `pydantic` · `pytz`
+Optional Groq fallback when local inference is unavailable.
+
+---
+
+## Running it
 
 ```bash
-# 1. Sign up at groq.com (free, no credit card)
-# 2. Get API key
-# 3. Add to .env:
-GROQ_API_KEY=your_key_here
+pip install -r requirements.txt
+python setup.py                 # creates directories, checks Ollama, pulls model
+
+ollama serve                    # terminal 1
+python main.py                  # terminal 2
 ```
 
-JARVIS will automatically use Groq only when local models fail.
+Google integration is optional. To enable it, create OAuth credentials in Google Cloud
+Console (Desktop app), download the client secret to `data/google_credentials.json`, and
+run any calendar command — the browser consent flow runs once and caches a token.
+
+**`data/` is gitignored in full.** Credentials and tokens never enter version control.
 
 ---
 
-## Privacy
+## Limitations — read this before being impressed
 
-Everything runs locally. No data leaves your machine unless you:
-- Use the web search tool (searches DuckDuckGo)
-- Enable the Groq fallback (sends that specific request to Groq)
+- **Single user, single machine.** No multi-user support, no auth beyond the OS.
+- **Requires a decent GPU.** On CPU-only inference the latency makes it unpleasant.
+- **The router is pattern-based**, so phrasings outside its signal tables fall through
+  to the LLM path and are slower and less predictable.
+- **No test suite.** This is the largest gap and the next thing I would fix.
+- **Memory retrieval is naive** — nearest-neighbour over embeddings with no reranking or
+  recency weighting, so it occasionally surfaces stale context.
+- **Google Tasks is not integrated** — only Calendar, Gmail and Drive.
+- Tool errors surface as messages rather than being retried or repaired.
 
-Your notes, memory, conversations — all on-disk, unencrypted, yours.
+---
+
+## Roadmap
+
+| Phase | Status |
+|---|---|
+| 1 — Brain, CLI, memory, autonomy gate | Built |
+| 2 — Google Calendar / Gmail / Drive | Built |
+| 3 — Browser control (Playwright) | Planned |
+| 4 — Desktop UI (Tauri) | Planned |
+| 5 — Proactive automation triggers | Planned |
+| 6 — Voice via Whisper | Planned |
+
+---
+
+## A note on this repository's history
+
+JARVIS was developed locally before it was published here. The commit history was
+reconstructed from four real development snapshots (`phase1` → `phase2 v3.1`) so the
+evolution of the architecture is visible rather than collapsed into a single commit.
+The commits are genuine versions; their dates are the date of publication, not of
+original authorship.
