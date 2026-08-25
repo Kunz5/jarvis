@@ -1,0 +1,27 @@
+# JARVIS Phase 1 Dependencies
+# Install with: pip install -r requirements.txt --break-system-packages
+
+# Core LLM interface
+ollama>=0.3.0
+httpx>=0.27.0
+
+# Memory / Vector DB
+chromadb>=0.5.0
+sentence-transformers>=3.0.0
+
+# CLI interface
+rich>=13.7.0
+prompt_toolkit>=3.0.47
+
+# Utilities
+pydantic>=2.7.0
+python-dotenv>=1.0.0
+aiofiles>=24.1.0
+tenacity>=8.3.0
+
+# Scheduling (Phase 5 prep - install now)
+apscheduler>=3.10.4
+
+# Audio/Voice (Phase 6 prep - optional, comment out if not needed)
+# openai-whisper>=20231117
+# pyaudio>=0.2.14

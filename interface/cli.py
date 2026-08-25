@@ -1,0 +1,335 @@
+"""
+JARVIS CLI Interface — Phase 1
+Rich terminal UI with status indicators, streaming output, and approval flows.
+"""
+
+import asyncio
+import sys
+import os
+from datetime import datetime
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.text import Text
+from rich.table import Table
+from rich.live import Live
+from rich.spinner import Spinner
+from rich.prompt import Prompt, Confirm
+from rich import print as rprint
+from prompt_toolkit import PromptSession
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+from prompt_toolkit.styles import Style
+
+from core.brain import Brain, BrainResponse
+from core.autonomy import AutonomyLevel
+
+
+JARVIS_BANNER = """
+     ██╗ █████╗ ██████╗ ██╗   ██╗██╗███████╗
+     ██║██╔══██╗██╔══██╗██║   ██║██║██╔════╝
+     ██║███████║██████╔╝██║   ██║██║███████╗
+██   ██║██╔══██║██╔══██╗╚██╗ ██╔╝██║╚════██║
+╚█████╔╝██║  ██║██║  ██║ ╚████╔╝ ██║███████║
+ ╚════╝ ╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝╚══════╝
+"""
+
+PROMPT_STYLE = Style.from_dict({
+    "prompt": "bold #5DCAA5",
+})
+
+
+class CLI:
+    def __init__(self):
+        self.console = Console()
+        self.brain = Brain()
+        self._history_path = os.path.expanduser("~/.jarvis_history")
+        self._session = PromptSession(
+            history=FileHistory(self._history_path),
+            auto_suggest=AutoSuggestFromHistory(),
+            style=PROMPT_STYLE,
+        )
+        self._commands = {
+            "/help": self._cmd_help,
+            "/memory": self._cmd_memory,
+            "/clear": self._cmd_clear,
+            "/health": self._cmd_health,
+            "/reset": self._cmd_reset,
+            "/exit": self._cmd_exit,
+            "/quit": self._cmd_exit,
+        }
+
+    async def run(self):
+        """Main CLI loop."""
+        await self._boot()
+
+        while True:
+            try:
+                user_input = await asyncio.get_event_loop().run_in_executor(
+                    None,
+                    lambda: self._session.prompt(
+                        "\n[JARVIS] → ",
+                        style=PROMPT_STYLE,
+                    ),
+                )
+
+                user_input = user_input.strip()
+                if not user_input:
+                    continue
+
+                # Handle slash commands
+                if user_input.startswith("/"):
+                    cmd = user_input.split()[0].lower()
+                    if cmd in self._commands:
+                        await self._commands[cmd](user_input)
+                        continue
+                    else:
+                        self.console.print(f"[dim]Unknown command: {cmd}. Type /help[/dim]")
+                        continue
+
+                # Process with brain
+                await self._process_input(user_input)
+
+            except EOFError:
+                break
+            except KeyboardInterrupt:
+                self.console.print("\n[dim]Interrupted. Type /exit to quit.[/dim]")
+                continue
+
+    async def _boot(self):
+        """Boot sequence with status display."""
+        self.console.print(f"[bold #1D9E75]{JARVIS_BANNER}[/bold #1D9E75]")
+        self.console.print(
+            "[bold]Personal AI Operating System[/bold] — Phase 1\n",
+            justify="center",
+        )
+
+        with self.console.status("[bold green]Initializing systems...", spinner="dots"):
+            await self.brain.initialize()
+            health = await self.brain.health_check()
+
+        self._print_boot_status(health)
+
+    def _print_boot_status(self, health: dict):
+        table = Table(show_header=False, box=None, padding=(0, 2))
+        table.add_column("System", style="dim")
+        table.add_column("Status")
+
+        # LLM status
+        llm = health.get("llm", {})
+        if llm.get("ollama_primary"):
+            table.add_row("Brain (primary)", "[green]● Online[/green]")
+        else:
+            table.add_row(
+                "Brain (primary)",
+                "[yellow]● Ollama not detected — run: ollama serve[/yellow]",
+            )
+
+        if llm.get("groq"):
+            table.add_row("Brain (cloud fallback)", "[green]● Groq ready[/green]")
+        else:
+            table.add_row("Brain (cloud fallback)", "[dim]○ Groq not configured (optional)[/dim]")
+
+        # Memory
+        mem = health.get("memory", {})
+        total_memories = sum(mem.get("collections", {}).values())
+        table.add_row("Memory", f"[green]● {total_memories} memories loaded[/green]")
+
+        # Tools
+        tools_count = health.get("tools_registered", 0)
+        table.add_row("Tools", f"[green]● {tools_count} tools ready[/green]")
+
+        self.console.print(Panel(table, title="[bold]System Status[/bold]", border_style="dim"))
+        self.console.print(
+            "[dim]Type your request or /help for commands[/dim]\n"
+        )
+
+    async def _process_input(self, user_input: str):
+        """Full request → response cycle with UI."""
+        start_time = datetime.now()
+
+        # Show thinking indicator
+        with self.console.status(
+            "[dim]Thinking...[/dim]", spinner="dots", spinner_style="dim"
+        ):
+            try:
+                result = await self.brain.think(user_input)
+            except Exception as e:
+                self.console.print(f"[red]Brain error: {e}[/red]")
+                return
+
+        elapsed = (datetime.now() - start_time).total_seconds()
+
+        # Handle autonomy gate
+        if result.autonomy_level == AutonomyLevel.APPROVE:
+            await self._handle_approval(result)
+            return
+
+        if result.autonomy_level == AutonomyLevel.ADVISE:
+            await self._handle_advise(result)
+            return
+
+        # Execute path — print response
+        self._print_response(result, elapsed)
+
+    async def _handle_approval(self, result: BrainResponse):
+        """Hard-stop approval flow."""
+        self.console.print()
+        self.console.print(
+            Panel(
+                result.response,
+                title="[bold yellow]⚠ Approval Required[/bold yellow]",
+                border_style="yellow",
+            )
+        )
+
+        if result.tool_calls:
+            self.console.print("[dim]Actions to execute:[/dim]")
+            for tc in result.tool_calls:
+                self.console.print(f"  [yellow]•[/yellow] {tc['tool']}({tc.get('params', {})})")
+
+        approved = Confirm.ask("\n[bold]Proceed?[/bold]", default=False)
+        if approved:
+            with self.console.status("[dim]Executing...[/dim]", spinner="dots"):
+                result = await self.brain.think_approved(result)
+            self._print_response(result, 0)
+        else:
+            self.console.print("[dim]Cancelled.[/dim]")
+
+    async def _handle_advise(self, result: BrainResponse):
+        """Advise flow — show draft, wait for go-ahead."""
+        self.console.print()
+        self.console.print(
+            Panel(
+                result.response,
+                title=f"[bold blue]Draft[/bold blue] [dim]({result.gate_decision.reason})[/dim]",
+                border_style="blue",
+            )
+        )
+
+        if result.tool_calls:
+            self.console.print("[dim]Would execute:[/dim]")
+            for tc in result.tool_calls:
+                self.console.print(f"  [blue]•[/blue] {tc['tool']}({tc.get('params', {})})")
+
+        action = Prompt.ask(
+            "\n[bold]Proceed?[/bold]",
+            choices=["y", "n", "edit"],
+            default="y",
+        )
+
+        if action == "y":
+            with self.console.status("[dim]Executing...[/dim]", spinner="dots"):
+                result = await self.brain.think_approved(result)
+            self._print_response(result, 0)
+        elif action == "edit":
+            edited = Prompt.ask("[bold]Edit response[/bold]", default=result.response)
+            result.final_response = edited
+            self._print_response(result, 0)
+        else:
+            self.console.print("[dim]Cancelled.[/dim]")
+
+    def _print_response(self, result: BrainResponse, elapsed: float):
+        """Render the final JARVIS response."""
+        self.console.print()
+
+        # Main response
+        self.console.print(
+            Panel(
+                result.final_response,
+                title="[bold #1D9E75]JARVIS[/bold #1D9E75]",
+                border_style="#0F6E56",
+                padding=(1, 2),
+            )
+        )
+
+        # Metadata row
+        meta_parts = []
+
+        if elapsed > 0:
+            meta_parts.append(f"[dim]{elapsed:.1f}s[/dim]")
+
+        meta_parts.append(f"[dim]{result.intent_type}[/dim]")
+        meta_parts.append(f"[dim]{result.confidence:.0%} confidence[/dim]")
+
+        if result.tool_results:
+            tools_used = [tr["tool"] for tr in result.tool_results if tr["result"]["success"]]
+            if tools_used:
+                meta_parts.append(f"[dim]tools: {', '.join(tools_used)}[/dim]")
+
+        self.console.print("  " + " · ".join(meta_parts))
+
+        # Proactive insight
+        if result.proactive_insight:
+            self.console.print(
+                f"\n  [dim yellow]→ {result.proactive_insight}[/dim yellow]"
+            )
+
+        # Follow-up suggestion
+        if result.follow_up:
+            self.console.print(
+                f"  [dim]Next: {result.follow_up}[/dim]"
+            )
+
+    # ─────────────────────────────────────────────
+    # SLASH COMMANDS
+    # ─────────────────────────────────────────────
+
+    async def _cmd_help(self, _):
+        table = Table(title="Commands", show_header=True, header_style="bold")
+        table.add_column("Command", style="bold #5DCAA5")
+        table.add_column("Description")
+        table.add_row("/help", "Show this help")
+        table.add_row("/memory", "Show memory stats and search memories")
+        table.add_row("/clear", "Clear conversation context")
+        table.add_row("/health", "Full system health check")
+        table.add_row("/reset", "Reset conversation (keep long-term memory)")
+        table.add_row("/exit", "Exit JARVIS")
+        self.console.print(table)
+
+    async def _cmd_memory(self, user_input: str):
+        parts = user_input.split(maxsplit=1)
+        stats = self.brain.memory.get_stats()
+
+        if len(parts) > 1:
+            query = parts[1]
+            results = await self.brain.memory.search(query)
+            if results:
+                self.console.print(f"\n[bold]Memory search: '{query}'[/bold]")
+                for m in results[:5]:
+                    self.console.print(
+                        f"  [dim]{m['type']} | {m['metadata'].get('date', '')[:10]} | "
+                        f"relevance: {m['relevance']}[/dim]"
+                    )
+                    self.console.print(f"  {m['content']}\n")
+            else:
+                self.console.print("[dim]No memories found.[/dim]")
+        else:
+            table = Table(title="Memory Stats", show_header=True)
+            table.add_column("Collection")
+            table.add_column("Count", justify="right")
+            for col, count in stats.get("collections", {}).items():
+                table.add_row(col, str(count))
+            table.add_row(
+                "Short-term context",
+                str(stats.get("short_term_messages", 0)),
+            )
+            self.console.print(table)
+            self.console.print("[dim]Usage: /memory <query> to search[/dim]")
+
+    async def _cmd_clear(self, _):
+        self.brain.memory.clear_short_term()
+        self.console.print("[dim]Conversation context cleared.[/dim]")
+
+    async def _cmd_health(self, _):
+        with self.console.status("[dim]Running health check...[/dim]"):
+            health = await self.brain.health_check()
+        self.console.print_json(data=health)
+
+    async def _cmd_reset(self, _):
+        self.brain.memory.clear_short_term()
+        self.console.print("[dim]Session reset. Long-term memory preserved.[/dim]")
+
+    async def _cmd_exit(self, _):
+        self.console.print("\n[bold #1D9E75]JARVIS offline.[/bold #1D9E75]\n")
+        sys.exit(0)
