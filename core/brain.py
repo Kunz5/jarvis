@@ -81,6 +81,20 @@ class Brain:
         raw_output = await self.llm.complete(messages, task_complexity=complexity)
         parsed = self.llm.extract_json(raw_output)
 
+        # 🔥 FORCE TOOL CALL IF NONE GENERATED
+        if not parsed.get("tool_calls"):
+            user_lower = user_input.lower()
+
+            if "event" in user_lower or "schedule" in user_lower or "calendar" in user_lower:
+                parsed["tool_calls"] = [{
+                    "tool": "calendar_create",
+                    "params": {
+                        "title": user_input,
+                        "start": None,
+                        "duration_minutes": 120
+                    }
+                }]
+
         # Step 3: Autonomy gate
         gate_decision = self.gate.evaluate(parsed)
 
@@ -127,6 +141,18 @@ class Brain:
             params = tc.get("params", {})
 
             result = await self.tools.execute(tool_name, params)
+
+            # 🔥 ADD THIS (NEW CODE)
+            if tool_name == "gmail_draft":
+                try:
+                    output = result.get("output", "")
+                    import re
+                    match = re.search(r"Draft ID:\s*(\S+)", output)
+                    if match:
+                        self.last_draft_id = match.group(1)
+                        print(f"[DEBUG] Stored draft_id: {self.last_draft_id}")
+                except Exception as e:
+                    print(f"[Draft ID extraction error] {e}")
             results.append({
                 "tool": tool_name,
                 "params": params,

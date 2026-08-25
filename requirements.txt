@@ -1,4 +1,4 @@
-# JARVIS Phase 1 Dependencies
+# JARVIS Phase 1 + 2 Dependencies
 # Install with: pip install -r requirements.txt --break-system-packages
 
 # Core LLM interface
@@ -18,10 +18,17 @@ pydantic>=2.7.0
 python-dotenv>=1.0.0
 aiofiles>=24.1.0
 tenacity>=8.3.0
+pytz>=2024.1
 
-# Scheduling (Phase 5 prep - install now)
+# Scheduling (Phase 5 prep)
 apscheduler>=3.10.4
 
-# Audio/Voice (Phase 6 prep - optional, comment out if not needed)
+# Phase 2: Google APIs
+google-api-python-client>=2.140.0
+google-auth>=2.34.0
+google-auth-oauthlib>=1.2.1
+google-auth-httplib2>=0.2.0
+
+# Audio/Voice (Phase 6 prep - optional)
 # openai-whisper>=20231117
 # pyaudio>=0.2.14

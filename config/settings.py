@@ -58,8 +58,8 @@ LLM = {
 
     # Routing rules
     "routing": {
-        "simple_tasks": "primary",
-        "complex_tasks": "primary",
+        "simple_tasks": "fast",             # reminders, file ops, quick lookups
+        "complex_tasks": "primary",         # research, planning, reasoning
         "fallback_on_failure": False,        # auto-fallback to cloud if local fails
         "max_retries": 2,
     }
@@ -72,7 +72,7 @@ MEMORY = {
     "db_path": "./data/memory",             # ChromaDB storage path
     "embedding_model": "all-MiniLM-L6-v2", # Local embedding model (fast, free)
     "top_k_retrieval": 5,                   # How many memory chunks to inject per request
-    "max_short_term": 8,                   # Messages to keep in active context
+    "max_short_term": 20,                   # Messages to keep in active context
     "auto_save": True,                      # Auto-save important info from conversations
     "collections": {
         "episodic": "jarvis_episodic",      # Events, tasks, conversations
@@ -102,6 +102,23 @@ AUTONOMY = {
             "explain",
             "calculate",
             "translate",
+            "calendar_list",
+            "calendar_today",
+            "calendar_free_slots",
+            "calendar_study_block",
+            "gmail_inbox",
+            "gmail_search",
+            "gmail_read",
+            "gmail_unread_count",
+            "gmail_archive",
+            "gmail_mark_read",
+            "drive_list",
+            "drive_search",
+            "drive_read",
+            "drive_storage",
+            "drive_create_folder",
+            "calendar_create",
+            "calendar_update",
         ],
         # Show draft, wait for signal
         "advise": [
@@ -110,6 +127,10 @@ AUTONOMY = {
             "schedule_event",
             "modify_file",
             "research_deep",
+            "gmail_draft",
+            "gmail_reply",
+            "drive_create_doc",
+            "drive_upload",
         ],
         # Hard stop — require explicit approval
         "require_approval": [
@@ -119,6 +140,9 @@ AUTONOMY = {
             "install_software",
             "financial_action",
             "external_post",
+            "gmail_send",
+            "calendar_delete",
+            "drive_download",
         ],
     }
 }
@@ -142,6 +166,28 @@ RELEVANT MEMORY:
 
 CURRENT DATE/TIME: {datetime}
 
+AVAILABLE TOOLS:
+Local: read_file, write_file, list_directory, search_files, create_note, read_notes,
+       set_reminder, web_search, run_command, get_system_info, open_application, get_time
+Calendar tools: Calendar Tools (USE EXACT NAMES ONLY):
+- calendar_create(title, start, duration_minutes)
+- calendar_update(event_id, ...)
+- calendar_list(days_ahead, query)
+- calendar_today
+- calendar_delete(event_id)
+- calendar_free_slots(date, duration_minutes)
+- calendar_study_block(subject, start, duration_minutes)
+
+IMPORTANT:
+- NEVER say "Google Calendar"
+- ALWAYS use exact tool names like calendar_create or calendar_update
+Gmail: gmail_inbox(max_results, unread_only), gmail_search(query), gmail_read(message_id),
+       gmail_draft(to, subject, body), gmail_send(to, subject, body) [REQUIRES APPROVAL],
+       gmail_reply(message_id, body), gmail_archive(message_id), gmail_unread_count
+Drive: drive_list(folder_id), drive_search(query, file_type), drive_read(file_id),
+       drive_upload(local_path), drive_create_doc(title, content), drive_create_folder(name),
+       drive_download(file_id, local_path) [REQUIRES APPROVAL], drive_storage
+
 BEHAVIOR RULES:
 1. Always respond with a JSON object matching the schema below — never plain text.
 2. Be direct, precise, and intelligent. No filler, no sycophancy.
@@ -149,12 +195,17 @@ BEHAVIOR RULES:
 4. If you need clarification, set intent_type to "clarify" and ask one question only.
 5. Proactively flag related insights the user didn't ask for if highly relevant.
 6. Match response_style: {response_style}.
-7. If the user says "remember", "store", or "note", treat it as a memory_save action ONLY. Do not convert it into a task or suggestion.
-8. Do not generate task execution unless explicitly asked. Preferences should only be stored.
+7. For dates/times always use ISO format: "2025-01-15T14:00:00" or "2025-01-15".
+8. gmail_send and calendar_delete always require autonomy_level: "approve".
+9. calendar_create and gmail_draft use autonomy_level: "advise".
 
 RESPONSE SCHEMA (always return valid JSON):
+CRITICAL:
+You MUST ALWAYS return a valid JSON response.
+DO NOT respond in plain text.
+If you fail to follow JSON format, the system will break.
 {{
-  "intent_type": "answer|task|research|study|schedule|file|system|clarify|proactive",
+  "intent_type": "answer|task|research|study|schedule|file|email|calendar|drive|system|clarify|proactive",
   "confidence": 0.0-1.0,
   "autonomy_level": "execute|advise|approve|background",
   "response": "Your natural language response to the user",

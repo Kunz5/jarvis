@@ -55,6 +55,7 @@ class CLI:
             "/clear": self._cmd_clear,
             "/health": self._cmd_health,
             "/reset": self._cmd_reset,
+            "/google": self._cmd_google,
             "/exit": self._cmd_exit,
             "/quit": self._cmd_exit,
         }
@@ -284,6 +285,9 @@ class CLI:
         table.add_row("/clear", "Clear conversation context")
         table.add_row("/health", "Full system health check")
         table.add_row("/reset", "Reset conversation (keep long-term memory)")
+        table.add_row("/google auth", "Connect Google account (Calendar, Gmail, Drive)")
+        table.add_row("/google status", "Check Google connection status")
+        table.add_row("/google revoke", "Disconnect Google account")
         table.add_row("/exit", "Exit JARVIS")
         self.console.print(table)
 
@@ -329,6 +333,64 @@ class CLI:
     async def _cmd_reset(self, _):
         self.brain.memory.clear_short_term()
         self.console.print("[dim]Session reset. Long-term memory preserved.[/dim]")
+
+    async def _cmd_google(self, user_input: str):
+        from tools.google.auth import get_auth
+        parts = user_input.split()
+        subcommand = parts[1].lower() if len(parts) > 1 else "status"
+        auth = get_auth()
+
+        if subcommand == "auth":
+            self.console.print("\n[bold]Connecting Google account...[/bold]")
+            self.console.print("[dim]This will open your browser for OAuth consent.[/dim]")
+            self.console.print("[dim]Make sure data/google_credentials.json exists first.[/dim]\n")
+
+            creds_path = "data/google_credentials.json"
+            if not os.path.exists(creds_path):
+                self.console.print(
+                    Panel(
+                        "Missing [bold]data/google_credentials.json[/bold]\n\n"
+                        "To get this file:\n"
+                        "1. Go to console.cloud.google.com\n"
+                        "2. Create a project → Enable Calendar, Gmail, Drive APIs\n"
+                        "3. APIs & Services → Credentials → Create OAuth 2.0 Client ID\n"
+                        "4. Application type: Desktop app\n"
+                        "5. Download JSON → save as [bold]data/google_credentials.json[/bold]\n\n"
+                        "Then run [bold]/google auth[/bold] again.",
+                        title="[yellow]Setup Required[/yellow]",
+                        border_style="yellow",
+                    )
+                )
+                return
+
+            with self.console.status("[dim]Opening browser for Google login...[/dim]"):
+                success = auth.authenticate()
+
+            if success:
+                self.console.print("[green]✓ Google account connected.[/green]")
+                self.console.print("[dim]Calendar, Gmail, and Drive are now available.[/dim]")
+            else:
+                self.console.print("[red]✗ Authentication failed.[/red]")
+
+        elif subcommand == "status":
+            if auth.is_authenticated():
+                self.console.print("[green]● Google: Connected[/green]")
+                self.console.print("[dim]  Calendar · Gmail · Drive — all available[/dim]")
+            else:
+                # Try to load stored token silently
+                success = auth.authenticate()
+                if success:
+                    self.console.print("[green]● Google: Connected (token restored)[/green]")
+                else:
+                    self.console.print("[yellow]○ Google: Not connected[/yellow]")
+                    self.console.print("[dim]  Run /google auth to connect[/dim]")
+
+        elif subcommand == "revoke":
+            auth.revoke()
+            self.console.print("[dim]Google account disconnected. Token deleted.[/dim]")
+
+        else:
+            self.console.print("[dim]Usage: /google auth | /google status | /google revoke[/dim]")
 
     async def _cmd_exit(self, _):
         self.console.print("\n[bold #1D9E75]JARVIS offline.[/bold #1D9E75]\n")
