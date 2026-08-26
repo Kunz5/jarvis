@@ -255,3 +255,7 @@ previous October.
 Published **August 2026**. The lazy package exports, the test suite, and the
 seven bug fixes described above were done at publication; the four phase commits
 are the original development snapshots.
+
+---
+
+*Kunaal Nirmal Khanwani · April 2026, published August 2026 · MIT licensed.*
