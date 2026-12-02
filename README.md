@@ -2,7 +2,7 @@
 
 A personal execution layer for this Windows laptop: a command palette, a voice, a durable task
 engine with approvals, automations, Google Calendar/Gmail/Drive, a memory that learns how you
-work, and a bridge that lets Claude run real operations here. Reasoning happens in the cloud;
+work, and a bridge that would let any other AI run real operations here. Reasoning happens in the cloud;
 no model is loaded locally.
 
 > **This is the `v2` branch.** JARVIS v1 — the command-line version driven by a
@@ -57,14 +57,10 @@ every tool, write and run its own scripts, press keys, and read web pages.
 | Consequential | run a script or command, send email, overwrite, batch move, type keys, upload | asks, showing exactly what will happen |
 | Destructive | delete (to Recycle Bin), kill a process, delete an event | always asks |
 
-An outside agent (Claude over MCP) must also ask before reading your mail, calendar or Drive.
+An outside agent must also ask before reading your mail, calendar or Drive.
 Agents cannot approve, change settings, or switch JARVIS on. JARVIS cannot modify its own program
 folder or data. Every script that ever ran is kept in `data\scripts`.
 
-## Connect Claude
-
-```
-claude mcp add --scope user jarvis -- "D:\JARVIS\.venv\Scripts\python.exe" -m jarvis mcp
 ```
 
 ## Where things are
@@ -75,8 +71,7 @@ D:\JARVIS\jarvis\           the program         D:\JARVIS\ui\        the interfa
 D:\JARVIS\original-backup\  your first JARVIS   D:\JARVIS\tests\     92 automated tests + live checks
 ```
 
-Data lives next to the code on purpose: apps packaged for the Microsoft Store (including the
-Claude desktop app) get their AppData writes redirected to a private copy, which would give
+Data lives next to the code on purpose: apps packaged for the Microsoft Store  get their AppData writes redirected to a private copy, which would give
 JARVIS two different memories depending on who launched it.
 
 ```
