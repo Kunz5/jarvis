@@ -5,6 +5,10 @@ engine with approvals, automations, Google Calendar/Gmail/Drive, a memory that l
 work, and a bridge that lets Claude run real operations here. Reasoning happens in the cloud;
 no model is loaded locally.
 
+> **This is the `v2` branch.** JARVIS v1 — the command-line version driven by a
+> local Ollama model — is on [`main`](https://github.com/Kunz5/jarvis/tree/main) and
+> is still there. That page documents v1's architecture; this one documents v2.
+
 ## Start, stop, control
 
 | Action | How |
