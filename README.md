@@ -21,6 +21,42 @@ No API bill. No subscription. Nothing leaves the machine unless I ask it to.
 
 ---
 
+## Two versions live in this repository
+
+| Branch | What it is |
+|---|---|
+| **[`main`](https://github.com/Kunz5/jarvis/tree/main)** — you are here | **JARVIS v1.** A command-line agent driven by a local Ollama model, with the deterministic intent router, the tool-name autonomy gate and the hostile-output JSON parser described on this page. 5,500 lines of Python, 69 tests. Everything written below documents v1. |
+| **[`v2`](https://github.com/Kunz5/jarvis/tree/v2)** | **JARVIS 2.** The successor: a Windows desktop application instead of a CLI — command palette, push-to-talk voice, a durable task engine with approvals, automations, a phone bridge, and an MCP server so external agents can call its tools. Inference moved off the local GPU to hosted providers, so it runs on a laptop with no GPU at all. |
+
+v1 is not deleted and not superseded in place. It still runs, and it is the
+version this page describes. v2 is a rewrite rather than a patch: different
+process model, different interface, different inference path. Keeping both
+branches means the two designs can be read against each other.
+
+### What v2 changed
+
+The `v2` branch opens with a baseline commit — the application as it actually
+ran before the reliability work — so its own history shows what each change did
+rather than presenting the finished thing as if it arrived whole.
+
+| Change | Where it landed |
+|---|---|
+| **Provider reliability.** Smaller requests, capacity-aware routing across providers, and wait-and-resume instead of failing a task when a provider is saturated. A usage ledger tracks headroom per provider; tool selection was split out so a request only carries the tools it might need. | `gateway.py`, `agent.py`, `ledger.py`, `toolpick.py` — +767 / −114 across 9 files, with a 194-line capacity test |
+| **Retired-model detection.** A provider returning HTTP 410, or "unavailable for free", is read as *this model is gone* rather than as a transient error, and the model is replaced instead of retried forever. | `gateway.py`, `tests/add_keys.py` |
+| **Default rotation.** Groq, Gemini, NVIDIA and OpenRouter in order, so no single free tier is a single point of failure. | `config.py` |
+| **Reminder card.** An always-on-top card for a firing reminder, with snooze, actions that run at a set time, and an optional camera snapshot. | `tools/misc.py`, `triggers.py`, `db.py` |
+| **Phone access.** A private Telegram bot as a phone bridge — ask from the phone, get files sent to it — plus PDF combining and a send-to-phone file tool. | `telegram.py` (231 lines), `tools/files.py`, `server.py`, with `tests/test_phone.py` |
+| **Unattended consequential actions.** An opt-in setting that lets JARVIS's own AI run consequential actions without stopping to ask. Outside agents over MCP are unaffected and still cannot; destructive actions still always ask. | `permissions.py` |
+
+Two things worth being straight about in that last row. The permission gate is
+still deterministic and still keyed on the action's tier, and the option only
+applies to JARVIS's own AI — an outside agent reaching in over MCP cannot be
+configured into unattended consequential actions at all. But it does mean the
+gate is now configurable where it previously was not, and `permissions.py` has
+no test of its own on either branch. That is the next thing to write.
+
+---
+
 ## The problem
 
 I was losing a genuinely stupid amount of time to Google Calendar. Not to
